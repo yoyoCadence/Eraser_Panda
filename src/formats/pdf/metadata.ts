@@ -157,5 +157,27 @@ export function scanPdfMetadata(doc: PDFDocument, compiled: CompiledRules): { un
     });
   }
 
+  // ---- page thumbnails (/Thumb): a small picture of the whole page — label, watermark and logo included ----------
+  const thumbPages = doc.getPages().filter((pg) => pg.node.get(PDFName.of('Thumb')));
+  if (thumbPages.length) {
+    candidates.push({
+      finding: {
+        id: 'pages#thumb',
+        kind: 'metadata',
+        location: 'property',
+        matchText: '頁面縮圖',
+        context: { before: '', match: '內嵌的頁面縮圖', after: `（${thumbPages.length} 頁）` },
+        where: `${thumbPages.length} 頁的內嵌縮圖`,
+        confidence: 'high',
+        removable: true,
+        defaultSelected: true,
+        note: '縮圖是整頁的小圖，清除內文後仍會留下標籤與 Logo；移除不影響內容，閱讀器需要時會自行產生',
+      },
+      remove: () => {
+        for (const pg of thumbPages) pg.node.delete(PDFName.of('Thumb'));
+      },
+    });
+  }
+
   return { units, candidates };
 }

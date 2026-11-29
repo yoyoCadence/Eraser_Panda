@@ -1,7 +1,9 @@
 import { PDFName, PDFNumber, type PDFArray, type PDFDict, type PDFDocument, type PDFObject } from 'pdf-lib';
 import type { Candidate } from '../../core/candidates';
 import type { Region, RegionStats } from '../../core/types';
-import { apply, placementsOf, type Placement, type TextRun } from './content/interpret';
+import { apply, placementsOf, type ImagePlacement, type Placement, type TextRun } from './content/interpret';
+import type { PixelJob, Poly } from './pixels';
+import { touchesPixels } from './pixels';
 import { addRemoval, type PdfTextScan } from './content/textScan';
 import { denormRect, lookupArray, lookupDict, nameOf } from './pdfdoc';
 import { removeAnnot } from './structure';
@@ -11,8 +13,9 @@ import { removeAnnot } from './structure';
  *
  * What counts as inside (all tested on every page of the range, at that page's own position):
  *   - text:            a glyph whose centre is inside the box            → the glyph is removed (with advance kept)
- *   - images:          at least half of the image is inside              → the whole placement is removed
- *                      less than half (e.g. a scanned page)              → left alone, reported as "partial"
+ *   - images:          (almost) all inside, or mostly inside and not much bigger than the box → the placement is removed
+ *                      otherwise (e.g. a box on a scanned page)          → the pixels inside the box are erased
+ *                      (image formats that cannot be decoded: removed when mostly inside, else left and reported)
  *   - vector graphics: (almost) entirely inside                          → removed; clipping paths never are
  *   - annotations:     at least half inside (stamps, comments, …)        → removed; form fields / links are not
  * Content of a shared Form XObject is only removed when EVERY place the form is drawn falls inside the region —
@@ -62,7 +65,9 @@ export function rangeLabel(r: Pick<Region, 'from' | 'to'>): string {
 
 export function regionSummary(s: RegionStats): string {
   const parts = [s.text ? `${s.text} 個字` : '', s.images ? `${s.images} 張圖片` : '', s.paths ? `${s.paths} 個向量圖形` : '', s.annots ? `${s.annots} 個註解` : ''].filter(Boolean);
-  return parts.length ? `移除 ${parts.join('、')}` : '框內沒有可移除的內容';
+  const erase = s.erased ? `清除 ${s.erased} 張影像中框內的像素` : '';
+  if (!parts.length) return erase || '框內沒有可移除的內容';
+  return `移除 ${parts.join('、')}${erase ? `；${erase}` : ''}`;
 }
 
 export function regionWarnings(s: RegionStats): string[] {
@@ -72,7 +77,22 @@ export function regionWarnings(s: RegionStats): string[] {
   return out;
 }
 
-export function scanRegions(doc: PDFDocument, scan: PdfTextScan, regions: readonly Region[]): { candidates: Candidate[]; stats: Record<string, RegionStats> } {
+export interface RegionOptions {
+  /** can this placement's pixels be erased? */
+  erasable?: (p: ImagePlacement) => boolean;
+  /** verification scans only: is there still something visible inside the polygons? (decodes the image) */
+  ink?: (p: ImagePlacement, polys: Poly[]) => Promise<boolean>;
+}
+
+const boxPoly = (b: Box): Poly => [
+  [b[0], b[1]],
+  [b[2], b[1]],
+  [b[2], b[3]],
+  [b[0], b[3]],
+];
+const area = (b: Box) => Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
+
+export async function scanRegions(doc: PDFDocument, scan: PdfTextScan, regions: readonly Region[], opts: RegionOptions = {}): Promise<{ candidates: Candidate[]; stats: Record<string, RegionStats> }> {
   const candidates: Candidate[] = [];
   const stats: Record<string, RegionStats> = {};
   const pageCount = doc.getPageCount();
@@ -84,7 +104,8 @@ export function scanRegions(doc: PDFDocument, scan: PdfTextScan, regions: readon
     const to = Math.min(pageCount, Math.max(region.from, region.to));
     const boxes = new Map<number, Box>();
     for (let p = from; p <= to; p++) boxes.set(p, denormRect(doc, p - 1, region.rect));
-    const st: RegionStats = { text: 0, images: 0, paths: 0, annots: 0, partial: 0, shared: 0, pages: boxes.size, sample: '' };
+    const st: RegionStats = { text: 0, images: 0, paths: 0, annots: 0, partial: 0, shared: 0, erased: 0, pages: boxes.size, sample: '' };
+    const jobs: PixelJob[] = [];
     const shared = new Set<string>();
     const glyphs: Array<{ run: TextRun; glyph: number }> = [];
     const deletes: Array<{ key: string; instr: number }> = [];
@@ -114,19 +135,32 @@ export function scanRegions(doc: PDFDocument, scan: PdfTextScan, regions: readon
       for (const im of res.images) {
         const pls = placementsOf(res, im.src, memo);
         if (!pls.some((pl) => boxes.has(pl.page))) continue;
-        let partial = false;
-        const v = verdict(pls, (pl) => {
-          const b = boxes.get(pl.page);
-          if (!b) return false;
-          const share = shareInside(bboxOf(im.quad.map(([x, y]) => apply(pl.t, x, y))), b);
-          if (share > 0.02 && share < IMAGE_SHARE) partial = true;
-          return share >= IMAGE_SHARE;
+        const at = pls.map((pl) => {
+          const b = pl.t ? boxes.get(pl.page) : undefined;
+          if (!b) return { share: 0, whole: false, b };
+          const ib = bboxOf(im.quad.map(([x, y]) => apply(pl.t!, x, y)));
+          const share = shareInside(ib, b);
+          // "inside" = (almost) entirely, or mostly inside and not much bigger than the box (a logo drawn roughly)
+          return { share, whole: share >= 0.98 || (share >= IMAGE_SHARE && area(ib) <= area(b) * 1.5), b };
         });
-        if (v === 'all') {
+        if (at.every((a) => a.whole)) {
           deletes.push({ key: im.src.key, instr: im.instr });
           st.images++;
-        } else if (v === 'some') shared.add(im.src.key);
-        else if (partial) st.partial++;
+        } else if (at.some((a) => a.whole)) shared.add(im.src.key);
+        else if (at.some((a) => a.share > 0.0005)) {
+          const b = at[0]!.b;
+          const polys = b ? [boxPoly(b)] : [];
+          if (pls.length === 1 && b && opts.erasable?.(im)) {
+            // a box on a scanned page: erase just those pixels (in a verification scan, only if something is left)
+            if (touchesPixels(doc, im, polys) && (!opts.ink || (await opts.ink(im, polys)))) {
+              jobs.push({ p: im, polys });
+              st.erased++;
+            }
+          } else if (at.every((a) => a.share >= IMAGE_SHARE)) {
+            deletes.push({ key: im.src.key, instr: im.instr });
+            st.images++;
+          } else if (at.some((a) => a.share > 0.02)) st.partial++;
+        }
       }
       // vector graphics
       for (const path of res.paths) {
@@ -172,7 +206,7 @@ export function scanRegions(doc: PDFDocument, scan: PdfTextScan, regions: readon
     st.sample = [...new Set([...sampleText.values()].map((t) => t.trim()).filter(Boolean))].join(' ').slice(0, 60);
     stats[region.id] = st;
 
-    const count = st.text + st.images + st.paths + st.annots;
+    const count = st.text + st.images + st.paths + st.annots + st.erased;
     if (!count) continue;
     const label = rangeLabel({ from, to });
     candidates.push({
@@ -197,6 +231,7 @@ export function scanRegions(doc: PDFDocument, scan: PdfTextScan, regions: readon
           scan.deletes.set(d.key, set);
         }
         for (const a of annots) removeAnnot(doc, a.list, a.ref, a.dict);
+        scan.pixelJobs.push(...jobs);
       },
     });
   }

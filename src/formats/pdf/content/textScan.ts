@@ -9,6 +9,8 @@ import { normRect } from '../pdfdoc';
 import type { Glyph } from './fonts';
 import { apply, interpretPage, newResult, placementPages, placementsOf, type InterpretResult, type Matrix, type McKind, type Placement, type Source, type TextRun } from './interpret';
 import { fmtNum, hexString, latin1, type Instr } from './lexer';
+import type { ImagePlacement } from './interpret';
+import type { PixelJob, Poly } from '../pixels';
 
 /** Removal plan: source key → instruction index → TJ element index → removed glyph indices. */
 export type RemovalPlan = Map<string, Map<number, Map<number, Set<number>>>>;
@@ -29,6 +31,10 @@ export interface PdfTextScan {
   deletes: Map<string, Set<number>>;
   /** image XObjects whose resource entries must be dropped */
   dropXObjects: import('pdf-lib').PDFRef[];
+  /** pixel erasures queued by selected findings (scanned pages) */
+  pixelJobs: PixelJob[];
+  /** image placements redrawn from an erased copy: source key → instruction index → new XObject name */
+  replaces: Map<string, Map<number, string>>;
   undecodable: number;
 }
 
@@ -147,8 +153,13 @@ export function quadsRect(doc: PDFDocument, page: number, quads: Array<Array<[nu
   return normRect(doc, page - 1, [x1, y1, x2, y2]);
 }
 
-export function scanPageText(doc: PDFDocument, compiled: CompiledRules, trackPaths = false): PdfTextScan {
+/**
+ * @param erasable whether an image placement's pixels can be erased (decoders available) — enables removing a label
+ *   from a scanned page image when the page's invisible OCR text layer says where it is
+ */
+export function scanPageText(doc: PDFDocument, compiled: CompiledRules, trackPaths = false, erasable: (p: ImagePlacement) => boolean = () => false): PdfTextScan {
   const result = interpretAll(doc, trackPaths);
+  const pixelJobs: PixelJob[] = [];
   const lines = buildLines(result);
   const units: TextUnit[] = [];
   const plan: RemovalPlan = new Map();
@@ -216,14 +227,44 @@ export function scanPageText(doc: PDFDocument, compiled: CompiledRules, trackPat
     }
     const rect = quadsRect(doc, c.cut.unit.page!, quads);
     if (rect) c.finding.rects = [rect];
+    // an OCR text layer sits on top of the scanned image that shows the same word: erase it from the pixels too
+    const ocr = removals.length > 0 && removals.every((r) => r.run.invisible && r.run.src.kind === 'page');
+    let jobs: PixelJob[] = [];
+    if (ocr) {
+      const page = c.cut.unit.page!;
+      const word = paddedBox(quads);
+      jobs = result.images.filter((im) => im.page === page && im.src.kind === 'page' && overlaps(boxOf(im.quad), word) && erasable(im)).map((im) => ({ p: im, polys: [word.poly] }));
+      c.finding.note = jobs.length
+        ? '這是掃描影像上的 OCR 文字層：會一併清除影像上這個字的範圍（像素層級刪除，不是蓋框）'
+        : '這是掃描影像上的 OCR 文字層：只會移除可搜尋的文字，影像格式無法在此處理，影像上看得到的字請用「框選」清除';
+    }
     if (m.placements.length > 1 || m.placements[0]?.page !== c.cut.unit.page) c.finding.highlights = spreadHighlights(doc, m.placements, quads);
     // replace the generic text cut with a glyph-removal plan (content streams are rewritten as a whole later)
     c.cut = undefined;
     c.remove = () => {
       for (const r of removals) addRemoval(plan, r.run, r.glyph);
+      pixelJobs.push(...jobs);
     };
   }
-  return { result, units, candidates, plan, deletes: new Map(), dropXObjects: [], undecodable };
+  return { result, units, candidates, plan, deletes: new Map(), dropXObjects: [], pixelJobs, replaces: new Map(), undecodable };
+}
+
+type Box4 = [number, number, number, number];
+function boxOf(q: Array<[number, number]>): Box4 {
+  const xs = q.map((p) => p[0]);
+  const ys = q.map((p) => p[1]);
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+}
+const overlaps = (a: Box4, b: { box: Box4 }) => a[0] < b.box[2] && a[2] > b.box[0] && a[1] < b.box[3] && a[3] > b.box[1];
+
+/** The word's box, generously padded: OCR layers only approximate where the word sits on the image. */
+function paddedBox(quads: Array<Array<[number, number]>>): { box: Box4; poly: Poly } {
+  const b = boxOf(quads.flat());
+  const height = b[3] - b[1];
+  const pv = height * 0.3;
+  const ph = height * 0.25;
+  const box: Box4 = [b[0] - ph, b[1] - pv, b[2] + ph, b[3] + pv];
+  return { box, poly: [[box[0], box[1]], [box[2], box[1]], [box[2], box[3]], [box[0], box[3]]] };
 }
 
 export function addRemoval(plan: RemovalPlan, run: TextRun, glyph: number): void {
@@ -249,7 +290,8 @@ export function applyPlan(doc: PDFDocument, scan: PdfTextScan): void {
   for (const src of scan.result.sources) {
     const byInstr = scan.plan.get(src.key) ?? new Map<number, Map<number, Set<number>>>();
     const deletes = scan.deletes.get(src.key);
-    if (!byInstr.size && !deletes?.size) continue;
+    const replaces = scan.replaces.get(src.key);
+    if (!byInstr.size && !deletes?.size && !replaces?.size) continue;
     const runsByInstr = new Map<number, TextRun[]>();
     for (const r of scan.result.runs) if (r.src === src && byInstr.has(r.instr)) runsByInstr.set(r.instr, [...(runsByInstr.get(r.instr) ?? []), r]);
 
@@ -259,6 +301,13 @@ export function applyPlan(doc: PDFDocument, scan: PdfTextScan): void {
     src.instrs.forEach((ins, idx) => {
       if (deletes?.has(idx)) {
         chunks.push(text.slice(pos, ins.start), ' ');
+        pos = ins.end;
+        return;
+      }
+      const to = replaces?.get(idx);
+      if (to && ins.op === 'Do') {
+        // draw the erased copy instead of the original image (same matrix, same place)
+        chunks.push(text.slice(pos, ins.start), `/${to} Do`);
         pos = ins.end;
         return;
       }

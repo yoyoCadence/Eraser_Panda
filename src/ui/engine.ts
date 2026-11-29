@@ -1,5 +1,6 @@
 import { zipSync } from 'fflate';
-import { cleanFileName, detectFormat } from '../core/fileType';
+import { detectFormat } from '../core/fileType';
+import { outputFileName, scanFileName } from '../core/fileName';
 import { compileRules } from '../core/matcher';
 import { sha256, type ReportFile } from '../core/report';
 import { rawScan, type RawHit } from '../verify/raw';
@@ -57,6 +58,12 @@ export const yieldToUi = () =>
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(go);
     setTimeout(go, 50);
   });
+
+/** Handler scan + labels in the file name (the name is not part of the bytes, so handlers never see it). */
+export async function scanWithName(format: FormatId, bytes: Uint8Array, ctx: ScanContext): Promise<ScanResult> {
+  const result = await handlerFor(format)!.scan(bytes, ctx);
+  return { ...result, findings: [...scanFileName(ctx.fileName, ctx.rules), ...result.findings] };
+}
 
 /** The scan context for one document: shared settings + this file's name and regions. */
 export function docContext(base: ScanContext, doc: Pick<DocState, 'name' | 'regions'>): ScanContext {
@@ -116,7 +123,7 @@ export async function scanBytes(
 ): Promise<void> {
   try {
     await yieldToUi();
-    const result = await handlerFor(format)!.scan(bytes, ctx);
+    const result = await scanWithName(format, bytes, ctx);
     if (!isCurrent()) return;
     const prev = typeof previous === 'function' ? previous() : previous;
     patch(key, { status: 'ready', rescanning: false, result, selected: initialSelection(result, prev), output: undefined, error: undefined });
@@ -125,17 +132,18 @@ export async function scanBytes(
   }
 }
 
-export async function cleanDoc(doc: DocState, baseCtx: ScanContext, onStep: CleanProgress = () => {}): Promise<CleanOutput> {
+export async function cleanDoc(doc: DocState, baseCtx: ScanContext, onStep: CleanProgress = () => {}, suffix = '_clean'): Promise<CleanOutput> {
   const handler = handlerFor(doc.format!)!;
   const ctx = docContext(baseCtx, doc); // same context as the scan, so removals match what was shown
   onStep(0);
   await yieldToUi();
   const ids = new Set([...doc.selected].filter((id) => doc.result!.findings.some((f) => f.id === id && f.removable)));
   const bytes = await handler.apply(doc.bytes!, ctx, ids);
-  // Verify: re-scan the output. Everything still found must be something the user chose to keep.
+  const name = outputFileName(doc.name, doc.result!.findings, ids, suffix);
+  // Verify: re-scan the output — its bytes AND its name. Everything still found must be something the user kept.
   onStep(1);
   await yieldToUi();
-  const rescan = await handler.scan(bytes, ctx);
+  const rescan = await scanWithName(doc.format!, bytes, { ...ctx, fileName: name, verify: true });
   const kept = doc.result!.findings.length - ids.size;
   const residual = Math.max(0, rescan.findings.length - kept);
   onStep(2);
@@ -143,7 +151,6 @@ export async function cleanDoc(doc: DocState, baseCtx: ScanContext, onStep: Clea
   const raw = rawScan(doc.format!, bytes, compileRules(ctx.rules));
   onStep(3);
   await yieldToUi();
-  const name = cleanFileName(doc.name);
   const findings = doc.result!.findings;
   const report: ReportFile = {
     file: doc.name,

@@ -170,11 +170,11 @@ describe('tagged PDF structure tree', () => {
 });
 
 describe('scanned PDF with OCR layer', () => {
-  it('removes the searchable OCR text but warns that the image still shows the label', async () => {
+  it('says what it does with the scanned image (details in pixels.test.ts)', async () => {
     const { findings, warnings } = await pdfHandler.scan(load('scanned.pdf'), ctx);
-    expect(warnings.join()).toMatch(/第 1 頁是掃描影像/);
+    expect(warnings.join()).toMatch(/第 1 頁是掃描影像：OCR 文字層裡找到的標籤，會連同影像上的同一個字一起清除/);
     const ocr = findings.find((f) => f.matchText === 'CONFIDENTIAL')!;
-    expect(ocr.note).toMatch(/OCR 隱形文字層/);
+    expect(ocr.note).toMatch(/OCR 文字層：會一併清除影像上這個字的範圍/);
   });
 
   it('ordinary PDFs with pictures are not called scans', async () => {

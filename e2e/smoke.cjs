@@ -228,6 +228,69 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
   check('pages 2–4: box and its text removed', regionOut.slice(1).every((t) => !t.includes('700 540 110 30 re') && !t.includes('ACME') && !t.includes('41434d45')));
   check('pages 2–4: body text kept', regionOut.every((t, i) => t.includes(`(Body line ${i + 1})`)));
 
+  // ---- scanned PDFs: B/W (CCITT G4) previews; the label is erased from the PIXELS; a box erases a body line ----
+  /** fraction of dark pixels in a normalised rect of page 1's canvas */
+  const darkness = (r) =>
+    page.evaluate((r) => {
+      const c = document.querySelector('[data-testid=pdf-preview] .pdf-page[data-page="1"] canvas');
+      const d = c.getContext('2d').getImageData(Math.round(r[0] * c.width), Math.round(r[1] * c.height), Math.round(r[2] * c.width), Math.round(r[3] * c.height)).data;
+      let n = 0;
+      for (let i = 0; i < d.length; i += 4) if (d[i] < 110) n++;
+      return n / (d.length / 4);
+    }, r);
+  const freshCanvas = async () => {
+    await page.waitForTimeout(300);
+    await page.locator('[data-testid=pdf-preview] .pdf-page[data-page="1"] canvas').waitFor({ timeout: 15000 });
+    await page.waitForTimeout(500);
+  };
+  // fixtures/scanned_*.pdf: 1240×1754 scan; CONFIDENTIAL inside a frame, a body line below, invisible OCR layer
+  const LABEL = [140 / 1240, 150 / 1754, 400 / 1240, 50 / 1754];
+  const BODY = [140 / 1240, 420 / 1754, 420 / 1240, 36 / 1754];
+  const FRAME = [108 / 1240, 140 / 1754, 6 / 1240, 70 / 1754]; // left edge of the frame
+  for (const f of ['scanned_bw.pdf', 'scanned_jpeg.pdf']) {
+    await page.getByTestId('file-input').setInputFiles(path.join(fixtures, f));
+    await page.locator('.filelist li', { hasText: f }).locator('.file-btn').click();
+    await page.getByTestId('findings-panel').waitFor();
+    await freshCanvas();
+    const before = { label: await darkness(LABEL), body: await darkness(BODY), frame: await darkness(FRAME) };
+    check(`${f}: scan renders in the preview`, before.label > 0.02 && before.body > 0.02, JSON.stringify(before));
+    if (f === 'scanned_jpeg.pdf') {
+      // box the body line (no label there — the user simply wants it gone)
+      await page.getByTestId('draw-toggle').click();
+      const bb = await page.locator('.pdf-page[data-page="1"]').boundingBox();
+      await page.mouse.move(bb.x + bb.width * (130 / 1240), bb.y + bb.height * (410 / 1754));
+      await page.mouse.down();
+      await page.mouse.move(bb.x + bb.width * (570 / 1240), bb.y + bb.height * (465 / 1754), { steps: 5 });
+      await page.mouse.up();
+      await page.getByTestId('pending-add').click();
+      await page.getByTestId('region-row').waitFor();
+      await page.waitForSelector('[data-testid=rescanning]', { state: 'detached' });
+      check('box on a scan erases pixels', (await page.getByTestId('region-row').innerText()).includes('清除 1 張影像中框內的像素'));
+    }
+    const dl = page.waitForEvent('download');
+    await page.getByTestId('clean-one').click();
+    if (await page.getByTestId('confirm-dialog').isVisible()) await page.getByTestId('confirm-ok').click();
+    await dl;
+    await page.getByTestId('clean-result').waitFor();
+    check(`${f}: verification passes`, /重新掃描殘留\s*0/.test(await page.getByTestId('clean-result').innerText()));
+    await page.getByTestId('view-clean').click();
+    await freshCanvas();
+    const after = { label: await darkness(LABEL), body: await darkness(BODY), frame: await darkness(FRAME) };
+    check(`${f}: label erased from the image (OCR layer located it)`, after.label === 0, JSON.stringify(after));
+    check(`${f}: frame around the label kept`, Math.abs(after.frame - before.frame) < 0.02, JSON.stringify({ before, after }));
+    if (f === 'scanned_jpeg.pdf') check('boxed body line erased', after.body === 0, JSON.stringify(after));
+    else check(`${f}: body text untouched`, Math.abs(after.body - before.body) < 0.005, JSON.stringify({ before, after }));
+  }
+
+  // ---- a label in the FILE NAME is removed from the download's name ----
+  await page.getByTestId('file-input').setInputFiles([{ name: 'ACME_Confidential_notes.txt', mimeType: 'text/plain', buffer: Buffer.from('meeting notes\n') }]);
+  await page.locator('.filelist li', { hasText: 'ACME_Confidential_notes.txt' }).locator('.file-btn').click();
+  await page.getByTestId('findings-panel').waitFor();
+  check('file name label listed', (await page.getByTestId('findings-panel').innerText()).includes('檔案名稱'));
+  const [nameDl] = await Promise.all([page.waitForEvent('download'), page.getByTestId('clean-one').click()]);
+  check('download name drops the label', nameDl.suggestedFilename() === 'ACME_notes_clean.txt', nameDl.suggestedFilename());
+  check('page has no links to the outside', (await page.locator('a[href^="http"]').count()) === 0);
+
   // ---- mobile layout has no horizontal scroll ----
   await page.setViewportSize({ width: 390, height: 800 });
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
