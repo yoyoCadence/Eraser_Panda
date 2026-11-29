@@ -45,11 +45,20 @@ const PAIRS: Array<[string, string]> = [
   ['「', '」'],
 ];
 
-/** Remove the given [start, end) ranges from a name and tidy what is left: "ACME_Confidential_Q3" → "ACME_Q3". */
+/**
+ * Remove the given [start, end) ranges from a name and tidy what is left: "ACME_Confidential_Q3" → "ACME_Q3".
+ * Ranges are UTF-16 offsets (JavaScript string indices, as the matcher reports them) — not code points, which would
+ * shift every cut after an emoji or other astral character.
+ */
 export function cutName(base: string, ranges: Array<[number, number]>): string {
-  const drop = new Set<number>();
-  for (const [s, e] of ranges) for (let i = s; i < e; i++) drop.add(i);
-  let out = [...base].filter((_, i) => !drop.has(i)).join('');
+  const sorted = [...ranges].sort((a, b) => a[0] - b[0]);
+  let out = '';
+  let pos = 0;
+  for (const [s, e] of sorted) {
+    if (s > pos) out += base.slice(pos, s);
+    pos = Math.max(pos, e);
+  }
+  out += base.slice(pos);
   for (const [o, c] of PAIRS) out = out.split(`${o}${c}`).join('').replace(new RegExp(`\\${o}[ _\\-]*\\${c}`, 'g'), '');
   // collapse runs of separators to the first one, then trim separators at both ends
   let collapsed = '';

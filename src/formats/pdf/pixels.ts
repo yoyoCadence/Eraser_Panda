@@ -52,6 +52,9 @@ function route(doc: PDFDocument, s: PDFRawStream, codec?: PixelCodec): Route | n
   const w = num(d.lookup(PDFName.of('Width'))) ?? 0;
   const h = num(d.lookup(PDFName.of('Height'))) ?? 0;
   if (!w || !h || w * h > MAX_PIXELS) return null;
+  // explicit masks (/Mask: a colour key or a stencil) would have to be rewritten together with the pixels — a
+  // re-encoded image without them turns transparent areas opaque across the WHOLE image. Not supported: refuse.
+  if (d.get(PDFName.of('Mask'))) return null;
   // a soft mask must be erased too (or the shape stays visible); only simple in-engine masks are supported
   const smask = d.lookup(PDFName.of('SMask'));
   if (smask && !(smask instanceof PDFRawStream && engineGray(doc, smask, w, h))) return null;

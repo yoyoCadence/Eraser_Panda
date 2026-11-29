@@ -216,10 +216,14 @@ interface FormatHandler {
   - 驗證：一般重新掃描看不出像素已清；驗證掃描（`ScanContext.verify`）會解碼影像，只有範圍內仍有內容時才算殘留
   - 只處理頁面內容直接畫的影像（共用表單會影響其他頁）；同一影像在多頁出現時，只有範圍內的頁面改畫清除後的副本
 - 🐛 **黑白掃描在預覽中是空白的（v1.0 起）**：pdf.js 5 以另外的模組解碼 CCITT / JBIG2 / JPEG 2000，執行時從網址載入；`file://` + `connect-src 'none'` 下載不到 → 影像被略過。改為把兩個 JS 版解碼器內嵌，以 blob: URL 交給 worker（CSP 已允許 `script-src blob:`，不需要 WebAssembly、仍然不連網）；`workerPatch.ts` 有單元測試，pdfjs-dist 升級若改變載入方式會直接失敗。單檔 HTML 2.3MB → 2.8MB
+- 審查修正（PR 自動審查找到、皆以先失敗後通過的測試證明）：
+  - 🐛 **解碼失敗偵測失效**：pdf.js 繪製前會自己把畫布塗白，把預先塗上的偵測色蓋掉 → 無法解碼的影像會被當成空白寫回（整頁清空）。改由 pdf.js 的 `background` 參數塗偵測色。E2E 以損毀的 JBIG2 影像重現：修正前清除「成功」並寫回空白，修正後清除失敗並告知
+  - 🐛 檔名含 emoji 時刪錯位置（比對用 UTF-16 位置、刪除用 code point）：`📄_Confidential_report` → `📄_Creport`。改以 UTF-16 位置切除
+  - 🐛 有 `/Mask`（色鍵或遮罩）的影像重新編碼後失去透明度，影響框外範圍 → 不支援像素清除（照實提示）
 - 樣本：`scanned_bw.pdf`（CCITT G4 黑白掃描）、`scanned_jpeg.pdf`（JPEG 灰階、米白紙色），都含與影像對齊的 OCR 文字層
 - 決策：**OCR 引擎尚未加入**。多數掃描檔已有 OCR 文字層（可用 Ctrl+F 搜尋即是），先用它定位；沒有文字層的掃描件與印章、手寫用框選。Tesseract.js 另做試做（檔案大小約 +15–35MB、CSP 需加 `wasm-unsafe-eval`，建議另出 OCR 版 HTML），由使用者看數據決定
 - 決策：**工程數據驗證是另一個工具**。容錯完全不同（找標籤漏抓可補救；數據讀錯會被當成「已驗證」），且輸出必然含文件內容，與本工具「報告不含內容」原則衝突。OCR 若加入，做成獨立模組（影像 → 文字 + 位置 + 信心）供兩邊共用
-- 測試：144 → 161 單元測試（`pixels.test.ts`：OCR 文字層定位清除、框選清除、方向、1-bit、/ImageMask、多頁共用影像、未選取不動；`filename.test.ts`；`render.test.ts`；`release.test.ts`；縮圖）；E2E 41 → 55 項（CCITT 黑白掃描預覽與清除、JPEG 掃描框選清除、紙框與內文像素不變、檔名、頁面無外部連結）
+- 測試：144 → 162 單元測試（`pixels.test.ts`：OCR 文字層定位清除、框選清除、方向、1-bit、/ImageMask、多頁共用影像、未選取不動；`filename.test.ts`；`render.test.ts`；`release.test.ts`；縮圖）；E2E 41 → 56 項（無法解碼的影像必須清除失敗、CCITT 黑白掃描預覽與清除、JPEG 掃描框選清除、紙框與內文像素不變、檔名、頁面無外部連結）
 
 ## 4. 後續可做（Backlog，依價值排序）
 1. 以使用者真實文件回饋調整預設字庫與 Logo 啟發式（誤判 / 漏判案例 → 加入 fixtures）

@@ -21,6 +21,10 @@ describe('labels in the file name', () => {
     expect(cutName('ACME_Confidential_Q3', [[5, 17]])).toBe('ACME_Q3');
     expect(cutName('Confidential - Plan (機密)', [[0, 12], [21, 23]])).toBe('Plan');
     expect(cutName('Plan [Secret]', [[6, 12]])).toBe('Plan');
+    // offsets are UTF-16: an emoji before the label must not shift the cut
+    const emoji = '📄_Confidential_report';
+    const hit = scanFileName(`${emoji}.pdf`, rules);
+    expect(outputFileName(`${emoji}.pdf`, hit, new Set(hit.map((x) => x.id)), '')).toBe('📄_report.pdf');
     const name = 'ACME_Confidential_Q3.pdf';
     const f = scanFileName(name, rules);
     expect(outputFileName(name, f, new Set(f.map((x) => x.id)))).toBe('ACME_Q3_clean.pdf');

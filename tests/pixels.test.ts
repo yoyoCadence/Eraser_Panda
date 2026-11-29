@@ -138,6 +138,15 @@ describe('pixel erasure: orientation, 1-bit images, stencil masks, shared images
     expect(bits[6]!.join('')).toBe('00000000');
   });
 
+  it('images with an explicit /Mask are not erased (their transparency would be lost across the whole image)', async () => {
+    const input = await imagePdf((c) => {
+      const g = new Uint8Array(64).fill(240);
+      return c.register(c.flateStream(g, { Type: 'XObject', Subtype: 'Image', Width: 8, Height: 8, ColorSpace: 'DeviceGray', BitsPerComponent: 8, Mask: [240, 240] }));
+    });
+    const scan = await pdfHandler.scan(input, { ...ctx, regions: [{ id: 'q', rect: TOP_LEFT, from: 1, to: 1 }] });
+    expect(scan.regionStats!.q).toMatchObject({ erased: 0, partial: 1 });
+  });
+
   it('an image shared by several pages is only changed where the region applies', async () => {
     const input = await imagePdf(cornerMarks, 2);
     const one = await pdfHandler.apply(input, { ...ctx, regions: [{ id: 'q', rect: TOP_LEFT, from: 1, to: 1 }] }, new Set(['region:q']));

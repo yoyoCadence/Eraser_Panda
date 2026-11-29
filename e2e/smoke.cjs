@@ -282,6 +282,42 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
     else check(`${f}: body text untouched`, Math.abs(after.body - before.body) < 0.005, JSON.stringify({ before, after }));
   }
 
+  // ---- an image pdf.js cannot decode must NEVER be written back as a blank picture ----
+  const badPdf = await (async () => {
+    const { PDFDocument, PDFName, PDFRawStream } = require('pdf-lib');
+    const doc = await PDFDocument.create();
+    const c = doc.context;
+    const junk = new Uint8Array(400).map((_, i) => (i * 37 + 11) & 255); // corrupt JBIG2 data
+    const img = c.register(PDFRawStream.of(c.obj({ Type: 'XObject', Subtype: 'Image', Width: 600, Height: 800, ColorSpace: 'DeviceGray', BitsPerComponent: 1, Filter: 'JBIG2Decode', Length: junk.length }), junk));
+    const pg = doc.addPage([600, 800]);
+    pg.node.set(PDFName.of('Contents'), c.register(c.flateStream('q 600 0 0 800 0 0 cm /I Do Q')));
+    pg.node.set(PDFName.of('Resources'), c.obj({ XObject: { I: img } }));
+    return Buffer.from(await doc.save());
+  })();
+  await page.getByTestId('file-input').setInputFiles([{ name: 'broken_scan.pdf', mimeType: 'application/pdf', buffer: badPdf }]);
+  await page.locator('.filelist li', { hasText: 'broken_scan.pdf' }).locator('.file-btn').click();
+  await page.getByTestId('findings-panel').waitFor();
+  await page.getByTestId('draw-toggle').click();
+  const badBox = await page.locator('.pdf-page[data-page="1"]').boundingBox();
+  await page.mouse.move(badBox.x + badBox.width * 0.1, badBox.y + badBox.height * 0.1);
+  await page.mouse.down();
+  await page.mouse.move(badBox.x + badBox.width * 0.4, badBox.y + badBox.height * 0.3, { steps: 5 });
+  await page.mouse.up();
+  await page.getByTestId('pending-add').click();
+  await page.getByTestId('region-row').waitFor();
+  await page.waitForSelector('[data-testid=rescanning]', { state: 'detached' });
+  let badDownload = false;
+  const onDl = () => (badDownload = true);
+  page.on('download', onDl);
+  await page.getByTestId('clean-one').click();
+  if (await page.getByTestId('confirm-dialog').isVisible()) await page.getByTestId('confirm-ok').click();
+  const refused = await page.getByTestId('clean-error').waitFor({ timeout: 30000 }).then(
+    () => true,
+    () => false,
+  );
+  page.off('download', onDl);
+  check('undecodable scan: cleaning refuses instead of writing a blank image', refused && !badDownload, refused ? await page.getByTestId('clean-error').innerText() : 'no error shown');
+
   // ---- a label in the FILE NAME is removed from the download's name ----
   await page.getByTestId('file-input').setInputFiles([{ name: 'ACME_Confidential_notes.txt', mimeType: 'text/plain', buffer: Buffer.from('meeting notes\n') }]);
   await page.locator('.filelist li', { hasText: 'ACME_Confidential_notes.txt' }).locator('.file-btn').click();

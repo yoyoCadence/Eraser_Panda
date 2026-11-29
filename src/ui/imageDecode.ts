@@ -67,13 +67,12 @@ export const browserPixels: PixelCodec = {
       const viewport = page.getViewport({ scale: 1 });
       const g = canvasOf(w, h);
       if (!g) return null;
-      // An image pdf.js cannot decode is silently skipped. Paint the page a colour no scan contains first:
-      // if any of it is still visible afterwards, the image did not cover the page → treat as "cannot decode",
-      // never as "blank" (a blank result would erase the whole scan).
-      g.fillStyle = opaque ? '#ff00fe' : '#fff';
-      g.fillRect(0, 0, w, h);
+      // An image pdf.js cannot decode is silently skipped. Have pdf.js paint the page a colour no scan contains
+      // (its own `background` fill — a fill done before render() would be painted over with white): if any of it
+      // is still visible afterwards, the image did not cover the page → "cannot decode", never "blank" (a blank
+      // result would erase the whole scan).
       g.imageSmoothingEnabled = false;
-      await page.render({ canvas: g.canvas, canvasContext: g, viewport }).promise;
+      await page.render({ canvas: g.canvas, canvasContext: g, viewport, background: opaque ? 'rgb(255,0,254)' : '#ffffff' }).promise;
       const data = g.getImageData(0, 0, w, h).data;
       if (opaque) {
         let left = 0;
