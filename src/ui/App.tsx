@@ -138,15 +138,21 @@ export function App() {
         ocrEngine.current ??= createOcr();
         const engine = await ocrEngine.current;
         if (!engine) throw new Error('此版本不含 OCR 引擎');
-        const targets = await ocrTargets(doc.bytes, pages, browserPixels);
         const ocr: OcrPages = { ...(doc.ocr ?? {}) };
-        for (const [i, t] of targets.entries()) {
-          progress(1, `第 ${t.page} 頁（${i + 1} / ${targets.length}）`);
+        let i = 0;
+        // one page at a time: each page's pixels are released before the next is decoded
+        for await (const t of ocrTargets(doc.bytes, pages, browserPixels)) {
+          progress(1, `第 ${t.page} 頁（${++i} / ${pages.length}）`);
           await yieldToUi();
           const png = await encodePng(t.pixels);
           if (!png) continue;
           const lines = await engine.recognize(png, 'image/png');
-          ocr[t.page] = lines.map((l) => ({ words: l.words.filter((w) => w.text.trim()).map((w) => ({ text: w.text, conf: w.conf, rect: t.toRect(w.bbox) })) }));
+          const { w, h } = t.pixels;
+          ocr[t.page] = lines.map((l) => ({
+            words: l.words
+              .filter((x) => x.text.trim())
+              .map((x) => ({ text: x.text, conf: x.conf, rect: t.toRect(x.bbox), box: { x0: x.bbox.x0 / w, y0: x.bbox.y0 / h, x1: x.bbox.x1 / w, y1: x.bbox.y1 / h } })),
+          }));
         }
         for (const p of pages) ocr[p] ??= []; // read (or unreadable): do not offer it again
         progress(2);

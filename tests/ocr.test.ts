@@ -17,15 +17,16 @@ const BODY = { x0: 40, y0: 200, x1: 300, y1: 220 };
 const ZH = { x0: 40, y0: 520, x1: 100, y1: 540 }; // "機密" in the footer
 
 /** A scan without any text layer: paper with three dark blocks standing in for printed words. */
-async function scan(): Promise<Uint8Array> {
+async function scan(rotate = 0, extra?: typeof LABEL): Promise<Uint8Array> {
   const g = new Uint8Array(W * H).fill(238);
-  for (const b of [LABEL, BODY, ZH]) for (let y = b.y0; y < b.y1; y++) for (let x = b.x0; x < b.x1; x++) if (x % 5 < 3) g[y * W + x] = 30;
+  for (const b of [LABEL, BODY, ZH, ...(extra ? [extra] : [])]) for (let y = b.y0; y < b.y1; y++) for (let x = b.x0; x < b.x1; x++) if (x % 5 < 3) g[y * W + x] = 30;
   const doc = await PDFDocument.create();
   const c = doc.context;
   const img = c.register(c.flateStream(g, { Type: 'XObject', Subtype: 'Image', Width: W, Height: H, ColorSpace: 'DeviceGray', BitsPerComponent: 8 }));
   const page = doc.addPage([400, 560]);
   page.node.set(PDFName.of('Contents'), c.register(c.flateStream('q 400 0 0 560 0 0 cm /S Do Q')));
   page.node.set(PDFName.of('Resources'), c.obj({ XObject: { S: img } }));
+  if (rotate) page.setRotation({ type: 'degrees', angle: rotate } as never);
   return doc.save({ useObjectStreams: false });
 }
 const norm = (b: typeof LABEL) => ({ x: b.x0 / W, y: b.y0 / H, w: (b.x1 - b.x0) / W, h: (b.y1 - b.y0) / H });
@@ -53,7 +54,9 @@ describe('OCR on scans without a text layer (engine side)', () => {
   it('lists the pages that need OCR and hands out their images with a pixel → page mapping', async () => {
     const input = await scan();
     expect((await pdfHandler.scan(input, ctx)).ocrPages).toEqual([1]);
-    const [t] = await ocrTargets(input, [1]);
+    const all = [];
+    for await (const t of ocrTargets(input, [1])) all.push(t);
+    const t = all[0];
     expect(t!.pixels.w).toBe(W);
     const r = t!.toRect(LABEL);
     expect(r.x).toBeCloseTo(LABEL.x0 / W, 5);
@@ -86,6 +89,26 @@ describe('OCR on scans without a text layer (engine side)', () => {
     // the stored OCR words still say "CONFIDENTIAL": a verification scan decodes the image and finds it blank
     expect((await pdfHandler.scan(out, { ...octx, verify: true })).findings.some((f) => f.id.startsWith('ocr:'))).toBe(false);
     expect((await pdfHandler.scan(input, { ...octx, verify: true })).findings.some((f) => f.id.startsWith('ocr:'))).toBe(true);
+  });
+});
+
+describe('OCR erasure on a page shown rotated by 90°', () => {
+  it('pads by the character height in the image, so a long label does not take its neighbours with it', async () => {
+    const BELOW = { x0: 40, y0: 54, x1: 200, y1: 70 }; // another line just under the label (10 px gap)
+    const input = await scan(90, BELOW);
+    const all = [];
+    for await (const t of ocrTargets(input, [1])) all.push(t);
+    const t = all[0]!;
+    const box = { x0: LABEL.x0 / W, y0: LABEL.y0 / H, x1: LABEL.x1 / W, y1: LABEL.y1 / H };
+    const ocr: OcrPages = { 1: [{ words: [{ text: 'CONFIDENTIAL', rect: t.toRect(LABEL), box, conf: 90 }] }] };
+    expect(ocr[1]![0]!.words[0]!.rect.h).toBeGreaterThan(ocr[1]![0]!.words[0]!.rect.w); // displayed sideways
+    const { findings } = await pdfHandler.scan(input, { ...ctx, ocr });
+    const f = findings.find((x) => x.id.startsWith('ocr:'))!;
+    const out = await pdfHandler.apply(input, { ...ctx, ocr }, new Set([f.id]));
+    const before = await pixels(input);
+    const after = await pixels(out);
+    expect(dark(after, LABEL)).toBe(0);
+    expect(dark(after, BELOW)).toBe(dark(before, BELOW)); // the neighbouring line survives
   });
 });
 

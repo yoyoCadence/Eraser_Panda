@@ -4,7 +4,9 @@ import type { PixelCodec, Pixels } from '../../core/image';
 import type { CompiledRules } from '../../core/matcher';
 import { matchSegments, type Segment } from '../../core/segments';
 import type { LocationKind, NormRect } from '../../core/types';
-import type { OcrPages } from '../../ocr/types';
+import type { OcrPages, OcrWord } from '../../ocr/types';
+
+type OcrWordBox = OcrWord['box'];
 import { apply, type ImagePlacement, type InterpretResult, type Matrix } from './content/interpret';
 import { interpretAll } from './content/textScan';
 import { denormRect, loadPdf, normRect } from './pdfdoc';
@@ -45,20 +47,28 @@ export interface OcrTarget {
   toRect(b: { x0: number; y0: number; x1: number; y1: number }): NormRect;
 }
 
-/** The page images OCR should read, decoded at full resolution. */
-export async function ocrTargets(bytes: Uint8Array, pages: readonly number[], codec?: PixelCodec): Promise<OcrTarget[]> {
+/** The image OCR reads on a page: its largest erasable image drawn by the page itself. */
+function pageImage(doc: PDFDocument, res: InterpretResult, page: number, erasableFn: (p: ImagePlacement) => boolean): ImagePlacement | undefined {
+  return res.images.filter((i) => i.page === page && i.src.kind === 'page' && i.ref && erasableFn(i)).sort((a, b) => quadArea(doc, b) - quadArea(doc, a))[0];
+}
+
+/**
+ * The page images OCR should read, decoded at full resolution — ONE AT A TIME (a 300-dpi A4 scan is ~35 MB of
+ * pixels; decoding a 100-page document up front would hold gigabytes): consume with `for await` and let each page's
+ * pixels go before the next is decoded.
+ */
+export async function* ocrTargets(bytes: Uint8Array, pages: readonly number[], codec?: PixelCodec): AsyncGenerator<OcrTarget> {
   const doc = await loadPdf(bytes);
   const res = interpretAll(doc);
-  const out: OcrTarget[] = [];
   for (const page of pages) {
-    const im = res.images.filter((i) => i.page === page && i.src.kind === 'page' && i.ref && erasable(doc, i, codec)).sort((a, b) => quadArea(doc, b) - quadArea(doc, a))[0];
+    const im = pageImage(doc, res, page, (p) => erasable(doc, p, codec));
     const s = im && doc.context.lookup(im.ref!);
     if (!im || !(s instanceof PDFRawStream)) continue;
     const loaded = await loadPixels(doc, s, codec);
     if (!loaded) continue;
     const { px } = loaded;
     const m = matrixOf(im);
-    out.push({
+    yield {
       page,
       pixels: px,
       toRect: (b) => {
@@ -72,9 +82,8 @@ export async function ocrTargets(bytes: Uint8Array, pages: readonly number[], co
         const ys = pts.map((q) => q[1]);
         return normRect(doc, page - 1, [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]);
       },
-    });
+    };
   }
-  return out;
 }
 
 const union = (rs: NormRect[]): NormRect => {
@@ -97,6 +106,7 @@ export async function ocrFindings(doc: PDFDocument, res: InterpretResult, ocr: O
     const page = Number(pageKey);
     if (!(page >= 1 && page <= doc.getPageCount())) continue;
     const images = res.images.filter((im) => im.page === page && im.src.kind === 'page' && opts.erasable(im));
+    const ocrImage = pageImage(doc, res, page, opts.erasable);
     for (const [li, line] of lines.entries()) {
       if (!line.words.length) continue;
       // words with an inferred space between them (CJK labels split into single characters still match)
@@ -114,22 +124,43 @@ export async function ocrFindings(doc: PDFDocument, res: InterpretResult, ocr: O
         const words = [...new Set(h.pieces.map((p) => wordOfSeg[p.seg]).filter((x): x is number => x !== null && x !== undefined))].map((wi) => line.words[wi]!);
         if (!words.length) continue;
         const rect = union(words.map((w) => w.rect));
-        const pad = rect.h * 0.3;
-        const padded = { x: rect.x - pad, y: rect.y - pad, w: rect.w + 2 * pad, h: rect.h + 2 * pad };
-        const [x1, y1, x2, y2] = denormRect(doc, page - 1, padded);
-        const polys: Poly[] = [
-          [
-            [x1, y1],
-            [x2, y1],
-            [x2, y2],
-            [x1, y2],
-          ],
-        ];
-        const targets = images.filter((im) => {
-          const xs = im.quad.map((q) => q[0]);
-          const ys = im.quad.map((q) => q[1]);
-          return Math.min(...xs) < x2 && Math.max(...xs) > x1 && Math.min(...ys) < y2 && Math.max(...ys) > y1;
-        });
+        let polys: Poly[];
+        let targets: ImagePlacement[];
+        const boxes = words.map((w) => w.box).filter((b): b is NonNullable<OcrWordBox> => !!b);
+        if (ocrImage && boxes.length === words.length) {
+          // pad in the IMAGE, by the character height there, then map onto the page (correct for any rotation)
+          const b = { x0: Math.min(...boxes.map((x) => x.x0)), y0: Math.min(...boxes.map((x) => x.y0)), x1: Math.max(...boxes.map((x) => x.x1)), y1: Math.max(...boxes.map((x) => x.y1)) };
+          const pv = (b.y1 - b.y0) * 0.3;
+          const ph = (b.y1 - b.y0) * 0.25;
+          const m = matrixOf(ocrImage);
+          polys = [
+            [
+              [b.x0 - ph, b.y1 + pv],
+              [b.x1 + ph, b.y1 + pv],
+              [b.x1 + ph, b.y0 - pv],
+              [b.x0 - ph, b.y0 - pv],
+            ].map(([x, y]) => apply(m, x!, 1 - y!)),
+          ];
+          targets = [ocrImage];
+        } else {
+          // words without an image box (older data): pad on the page
+          const pad = Math.min(rect.h, rect.w) * 0.3;
+          const padded = { x: rect.x - pad, y: rect.y - pad, w: rect.w + 2 * pad, h: rect.h + 2 * pad };
+          const [x1, y1, x2, y2] = denormRect(doc, page - 1, padded);
+          polys = [
+            [
+              [x1, y1],
+              [x2, y1],
+              [x2, y2],
+              [x1, y2],
+            ],
+          ];
+          targets = images.filter((im) => {
+            const xs = im.quad.map((q) => q[0]);
+            const ys = im.quad.map((q) => q[1]);
+            return Math.min(...xs) < x2 && Math.max(...xs) > x1 && Math.min(...ys) < y2 && Math.max(...ys) > y1;
+          });
+        }
         if (!targets.length) continue; // nothing this tool could erase
         if (opts.ink) {
           let left = false;

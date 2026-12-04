@@ -3,7 +3,14 @@ import type { NormRect } from '../core/types';
 /** One recognised word on a scanned page; `rect` is normalised to the page as displayed (0..1, origin top-left). */
 export interface OcrWord {
   text: string;
+  /** where the word appears on the page as displayed (highlights) */
   rect: NormRect;
+  /**
+   * The word's box in the page IMAGE, normalised to the image (0..1, row 0 at the top). Erasure works here: the
+   * character height is only meaningful in the image's own orientation (on a page shown rotated by 90°, the displayed
+   * box's height is the word's length).
+   */
+  box?: { x0: number; y0: number; x1: number; y1: number };
   /** 0..100 */
   conf: number;
 }
