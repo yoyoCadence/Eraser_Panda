@@ -36,10 +36,20 @@ export interface PixelJob {
   mode?: 'area' | 'ink';
 }
 
-/** Stamp-red ink (strict: used for detection and for checking nothing is left). */
-export const isRedInk = (r: number, g: number, b: number) => r >= 110 && r - g >= 45 && r - b >= 35;
+/**
+ * Stamp-red ink, judged by hue rather than brightness (strict: detection, and checking nothing is left). Dark red
+ * strokes — dense ink, a maroon stamp — count too: a bright-only test would erase a stamp's frame, leave its darker
+ * lettering readable, and still report the stamp as gone.
+ */
+export const isRedInk = (r: number, g: number, b: number) => {
+  const gb = Math.max(g, b);
+  return r >= 60 && r - gb >= 40 && r >= 1.8 * gb;
+};
 /** Reddish (loose: anti-aliased stamp edges and JPEG colour bleed), used when erasing. */
-const isReddish = (r: number, g: number, b: number) => r >= 90 && r - Math.max(g, b) >= 22;
+const isReddish = (r: number, g: number, b: number) => {
+  const gb = Math.max(g, b);
+  return r - gb >= 22 && r >= 1.3 * gb + 8;
+};
 
 type Route = 'engine' | 'decode' | 'render';
 type Kind = 'mask' | 'bw' | 'color';
@@ -372,6 +382,35 @@ export async function runPixelJobs(doc: PDFDocument, jobs: readonly PixelJob[], 
  */
 function unstamp(px: Pixels, area: Uint8Array, ink: Uint8Array): void {
   const d = px.data;
+  const w = px.w;
+  const h = px.h;
+  // Print the stamp may cover: neutral dark pixels, grown by 3 px. A dark, strongly red pixel near print is ink over
+  // that print (keep the print); far from any print it is dense ink on paper (a stamp's darker lettering) → paper.
+  const nearPrint = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) {
+    if (!area[i]) continue;
+    const r = d[i * 4]!;
+    const g = d[i * 4 + 1]!;
+    const b = d[i * 4 + 2]!;
+    if (Math.max(r, g, b) < 120 && r - Math.max(g, b) < 12) nearPrint[i] = 1;
+  }
+  for (let pass = 0; pass < 2; pass++) {
+    // separable 3-px dilation: rows, then columns
+    const src = nearPrint.slice();
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        if (nearPrint[i]) continue;
+        for (let k = 1; k <= 3; k++) {
+          const j = pass === 0 ? (x - k >= 0 ? i - k : -1) : y - k >= 0 ? i - k * w : -1;
+          const l = pass === 0 ? (x + k < w ? i + k : -1) : y + k < h ? i + k * w : -1;
+          if ((j >= 0 && src[j]) || (l >= 0 && src[l])) {
+            nearPrint[i] = 1;
+            break;
+          }
+        }
+      }
+  }
   const paper = paperUnder(px, area, ink);
   const [pR, pG, pB] = paper.map((v) => Math.max(1, v)) as [number, number, number];
   const tRs: number[] = [];
@@ -395,8 +434,10 @@ function unstamp(px: Pixels, area: Uint8Array, ink: Uint8Array): void {
     // residue — JPEG stores colour at half resolution, so a stroke's edge keeps its darkness but loses most of its red
     // and the lift above underestimates the paper. It would trace the stamp's shape, so it becomes paper: below 0.6
     // for neutral pixels, below 0.35 where the pixel was visibly tinted red (ink was there). Black print is ~0.1.
-    const tinted = d[i * 4]! - Math.max(d[i * 4 + 1]!, d[i * 4 + 2]!) > 8;
+    const redness = d[i * 4]! - Math.max(d[i * 4 + 1]!, d[i * 4 + 2]!);
+    const tinted = redness > 8;
     if (base > (tinted ? 0.35 : 0.6)) base = 1;
+    else if (redness >= 30 && !nearPrint[i]) base = 1; // dense ink with no print nearby: the stamp's own stroke
     d[i * 4] = Math.round(pR * base);
     d[i * 4 + 1] = Math.round(pG * base);
     d[i * 4 + 2] = Math.round(pB * base);

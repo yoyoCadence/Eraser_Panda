@@ -179,6 +179,36 @@ describe('red stamps on colour scans', () => {
     expect(diff / n, 'average difference from the unstamped page').toBeLessThan(6);
   });
 
+  it('dark red lettering inside a bright frame is removed too (and would be caught if it were left)', async () => {
+    const px = new Uint8Array(W * H * 3);
+    for (let i = 0; i < W * H; i++) px.set(PAPER, i * 3);
+    for (let r = 0; r < 4; r++) for (let x = 30; x < 150; x++) if (x % 7 < 4) for (let y = 30 + r * 20; y < 34 + r * 20; y++) px.set([25, 25, 25], (y * W + x) * 3);
+    for (let y = 40; y < 80; y++)
+      for (let x = 180; x < 270; x++) {
+        if (x < 183 || x >= 267 || y < 43 || y >= 77) px.set([200, 30, 40], (y * W + x) * 3); // bright frame
+        else if ((x - 180) % 9 < 4 && y > 50 && y < 70) px.set([80, 0, 0], (y * W + x) * 3); // dark red lettering
+      }
+    const doc = await PDFDocument.create();
+    const c = doc.context;
+    for (let p = 0; p < 2; p++) {
+      const img = c.register(c.flateStream(px, { Type: 'XObject', Subtype: 'Image', Width: W, Height: H, ColorSpace: 'DeviceRGB', BitsPerComponent: 8 }));
+      const page = doc.addPage([600, 800]);
+      page.node.set(PDFName.of('Contents'), c.register(c.flateStream('q 600 0 0 800 0 0 cm /S Do Q')));
+      page.node.set(PDFName.of('Resources'), c.obj({ XObject: { S: img } }));
+    }
+    const input = await doc.save({ useObjectStreams: false });
+    const before = await pagePixels(input, 1);
+    expect(redLeft(before, box(185, 52, 80, 16))).toBeGreaterThan(100); // the lettering itself counts as red ink
+    const { findings } = await pdfHandler.scan(input, ctx);
+    const stamp = findings.find((f) => f.location === 'stamp')!;
+    const after = await pagePixels(await pdfHandler.apply(input, ctx, new Set([stamp.id])), 1);
+    expect(redLeft(after, STAMP)).toBe(0);
+    let marks = 0;
+    for (let y = 40; y < 80; y++) for (let x = 180; x < 270; x++) if (after.data[(y * W + x) * 4]! < 200) marks++;
+    expect(marks, 'lettering left as grey shapes').toBe(0);
+    expect(darkIn(after, box(30, 30, 120, 80))).toBe(darkIn(before, box(30, 30, 120, 80))); // text elsewhere untouched
+  });
+
   it('grey scans have no colour to go by: nothing is reported', async () => {
     const { findings } = await pdfHandler.scan(await scanPdf(2, true), ctx);
     expect(findings.some((f) => f.location === 'stamp')).toBe(false);
