@@ -20,12 +20,17 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      - run: npm run build:ocr
       - name: E2E smoke (file://, zero network)
         run: |
           npm install --no-save playwright@1.63.0
           npx playwright install --with-deps chromium
           npm run e2e
+      - name: E2E OCR edition (Tesseract offline, zero network)
+        run: npm run e2e:ocr
       - uses: actions/upload-artifact@v4
         with:
           name: eraser-panda-html
-          path: dist/index.html
+          path: |
+            dist/index.html
+            dist-ocr/index.html

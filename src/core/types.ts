@@ -96,6 +96,8 @@ export interface ScanResult {
   preview?: PreviewBlock[];
   /** What each user-drawn region (ScanContext.regions) contains, by region id (PDF). */
   regionStats?: Record<string, RegionStats>;
+  /** Scanned pages with no text layer whose labels only OCR can find (PDF). */
+  ocrPages?: number[];
 }
 
 /**
@@ -179,6 +181,8 @@ export interface ScanContext {
   regions?: Region[];
   /** Browser codecs that make scanned-image pixels erasable (JPEG, CCITT, JBIG2 …); in-engine formats work without. */
   pixels?: import('./image').PixelCodec;
+  /** OCR results for THIS file (OCR edition): page → recognised lines. Scans, the clean and verification reuse them. */
+  ocr?: import('../ocr/types').OcrPages;
   /** Progress of long steps inside a handler (e.g. erasing many scanned pages); may return a promise to let the UI paint. */
   onProgress?: (label: string, done: number, total: number) => void | Promise<void>;
   /**

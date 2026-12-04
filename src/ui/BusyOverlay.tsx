@@ -7,6 +7,8 @@ export interface Busy {
   step: number;
   /** finer progress inside the current step, e.g. "清除掃描影像 12 / 87" */
   detail?: string;
+  /** heading (default: cleaning) */
+  title?: string;
 }
 
 /**
@@ -21,7 +23,10 @@ export function BusyOverlay({ busy, steps }: { busy: Busy; steps: readonly strin
       <div class="busy-card">
         <div class="busy-spinner" aria-hidden="true" />
         <div class="busy-text">
-          <b>正在清除{busy.total > 1 ? `（第 ${busy.index} / ${busy.total} 個檔案）` : ''}</b>
+          <b>
+            {busy.title ?? '正在清除'}
+            {busy.total > 1 ? `（第 ${busy.index} / ${busy.total} 個檔案）` : ''}
+          </b>
           <span class="busy-file">{busy.file}</span>
           <ol class="busy-steps">
             {steps.map((s, i) => (

@@ -362,6 +362,12 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
   page.off('download', onDl);
   check('undecodable scan: cleaning refuses instead of writing a blank image', refused && !badDownload, refused ? await page.getByTestId('clean-error').innerText() : 'no error shown');
 
+  // ---- standard edition: a scan without a text layer points to the OCR edition (no OCR engine here) ----
+  await page.getByTestId('file-input').setInputFiles(path.join(fixtures, 'scanned_noocr.pdf'));
+  await page.locator('.filelist li', { hasText: 'scanned_noocr.pdf' }).locator('.file-btn').click();
+  await page.getByTestId('ocr-hint').waitFor();
+  check('standard edition: points to the OCR edition, offers no OCR', (await page.getByTestId('ocr-hint').innerText()).includes('OCR 版') && (await page.getByTestId('ocr-run').count()) === 0);
+
   // ---- a label in the FILE NAME is removed from the download's name ----
   await page.getByTestId('file-input').setInputFiles([{ name: 'ACME_Confidential_notes.txt', mimeType: 'text/plain', buffer: Buffer.from('meeting notes\n') }]);
   await page.locator('.filelist li', { hasText: 'ACME_Confidential_notes.txt' }).locator('.file-btn').click();

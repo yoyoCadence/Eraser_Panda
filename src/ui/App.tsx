@@ -4,9 +4,13 @@ import { reportCsv, reportJson } from '../core/report';
 import type { Region, ScanContext } from '../core/types';
 import { BusyOverlay, type Busy } from './BusyOverlay';
 import { DropZone } from './DropZone';
-import { CLEAN_STEPS, cleanDoc, docContext, download, downloadZip, readAndScan, scanBytes, type DocState } from './engine';
+import { CLEAN_STEPS, cleanDoc, docContext, download, downloadZip, readAndScan, scanBytes, yieldToUi, type DocState } from './engine';
 import { FindingsPanel } from './FindingsPanel';
-import { browserDecode, browserPixels } from './imageDecode';
+import { browserDecode, browserPixels, encodePng } from './imageDecode';
+import { createOcr, OCR_AVAILABLE, type OcrEngine, type OcrPages } from '../ocr';
+import { ocrTargets } from '../formats/pdf/ocrScan';
+
+const OCR_STEPS = ['載入 OCR 引擎', '辨識掃描頁', '重新掃描'] as const;
 import { SettingsDialog } from './SettingsDialog';
 
 let seq = 0;
@@ -29,6 +33,8 @@ export function App() {
   const [confirm, setConfirm] = useState<null | (() => void)>(null);
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState<Busy | null>(null);
+  const [busySteps, setBusySteps] = useState<readonly string[]>(CLEAN_STEPS);
+  const ocrEngine = useRef<Promise<OcrEngine | null> | null>(null);
   /** per-document scan generation: a re-scan result is applied only if no newer scan of that document started */
   const scanGen = useRef(new Map<string, number>());
   const nextGen = (key: string) => {
@@ -114,6 +120,49 @@ export function App() {
         return d && { result: d.result, selected: d.selected };
       };
       void scanBytes(key, doc.bytes, doc.format, docContext(ctxRef.current, next), patch, latest, nextGen(key));
+    },
+    [patch],
+  );
+
+  /** OCR edition: read the scanned pages that have no text layer, keep the words with the document, re-scan. */
+  const runOcr = useCallback(
+    async (key: string) => {
+      const doc = docsRef.current.find((d) => d.key === key);
+      const pages = (doc?.result?.ocrPages ?? []).filter((p) => !doc?.ocr?.[p]);
+      if (!doc?.bytes || !doc.format || !pages.length) return;
+      setBusySteps(OCR_STEPS);
+      const progress = (step: number, detail?: string) => setBusy({ file: doc.name, index: 1, total: 1, step, detail, title: '正在辨識掃描頁（OCR）' });
+      try {
+        progress(0);
+        await yieldToUi();
+        ocrEngine.current ??= createOcr();
+        const engine = await ocrEngine.current;
+        if (!engine) throw new Error('此版本不含 OCR 引擎');
+        const targets = await ocrTargets(doc.bytes, pages, browserPixels);
+        const ocr: OcrPages = { ...(doc.ocr ?? {}) };
+        for (const [i, t] of targets.entries()) {
+          progress(1, `第 ${t.page} 頁（${i + 1} / ${targets.length}）`);
+          await yieldToUi();
+          const png = await encodePng(t.pixels);
+          if (!png) continue;
+          const lines = await engine.recognize(png, 'image/png');
+          ocr[t.page] = lines.map((l) => ({ words: l.words.filter((w) => w.text.trim()).map((w) => ({ text: w.text, conf: w.conf, rect: t.toRect(w.bbox) })) }));
+        }
+        for (const p of pages) ocr[p] ??= []; // read (or unreadable): do not offer it again
+        progress(2);
+        await yieldToUi();
+        const latest = docsRef.current.find((d) => d.key === key)!;
+        patch(key, { ocr, output: undefined });
+        await scanBytes(key, latest.bytes!, latest.format!, docContext(ctxRef.current, { ...latest, ocr }), patch, () => {
+          const d = docsRef.current.find((x) => x.key === key);
+          return d && { result: d.result, selected: d.selected };
+        }, nextGen(key));
+      } catch (e) {
+        patch(key, { cleanError: `OCR 失敗：${(e as Error).message}` });
+      } finally {
+        setBusy(null);
+        setBusySteps(CLEAN_STEPS);
+      }
     },
     [patch],
   );
@@ -273,6 +322,8 @@ export function App() {
                 doc={active}
                 onSelect={(ids) => patch(active.key, { selected: ids, output: undefined, status: 'ready' })}
                 onRegions={(regions) => setRegions(active.key, regions)}
+                ocrAvailable={OCR_AVAILABLE}
+                onOcr={() => void runOcr(active.key)}
                 onClean={() => guarded(() => void clean(active.key))}
                 onDownloadAgain={() => active.output && download(active.output.name, active.output.bytes)}
               />
@@ -281,7 +332,7 @@ export function App() {
         </main>
       )}
 
-      {busy && <BusyOverlay busy={busy} steps={CLEAN_STEPS} />}
+      {busy && <BusyOverlay busy={busy} steps={busySteps} />}
 
       <dialog
         ref={confirmRef}

@@ -331,6 +331,28 @@ def scanned_color_pdf():
         f.write(out)
 
 
+def scanned_noocr_pdf():
+    """A scan WITHOUT any text layer (what OCR is for): English header label, Chinese footer label, body text."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    W, H = 1240, 1754
+    pw, ph = 595.28, 841.89
+    img = Image.new("L", (W, H), 240)
+    d = ImageDraw.Draw(img)
+    d.text((140, 120), "CONFIDENTIAL", fill=15, font=ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 54))
+    body = ImageFont.load_default(size=30)
+    for i in range(10):
+        d.text((140, 360 + i * 56), f"Inspection item {i + 1} passed the hydrostatic test", fill=25, font=body)
+    d.text((140, 1580), "機密文件 請勿外流", fill=20, font=ImageFont.truetype("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc", 48))
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=90)
+    _raw_pdf(
+        os.path.join(OUT, "scanned_noocr.pdf"), pw, ph,
+        f"/Type /XObject /Subtype /Image /Width {W} /Height {H} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode",
+        buf.getvalue(), f"q {pw} 0 0 {ph} 0 0 cm /Im0 Do Q".encode(),
+    )
+
+
 if __name__ == "__main__":
     office_pdf()
     incremental_pdf()
@@ -342,6 +364,7 @@ if __name__ == "__main__":
     scanned_bw_pdf()
     scanned_jpeg_pdf()
     scanned_color_pdf()
-    for name in ("office.pdf", "incremental.pdf", "reportlab.pdf", "encrypted.pdf", "form.pdf", "tagged.pdf", "scanned.pdf", "scanned_bw.pdf", "scanned_jpeg.pdf", "scanned_color.pdf"):
+    scanned_noocr_pdf()
+    for name in ("office.pdf", "incremental.pdf", "reportlab.pdf", "encrypted.pdf", "form.pdf", "tagged.pdf", "scanned.pdf", "scanned_bw.pdf", "scanned_jpeg.pdf", "scanned_color.pdf", "scanned_noocr.pdf"):
         r = PdfReader(os.path.join(OUT, name))
         print(name, len(r.pages), "pages")

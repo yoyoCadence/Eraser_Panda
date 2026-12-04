@@ -68,6 +68,7 @@ interface FormatHandler {
 | v1.2 | 框選區域與進度 | PDF 預覽框選 + 頁面範圍真刪除、跨頁發現逐頁標示、清除進度視窗 | ✅ |
 | v1.3 | 掃描件與信任 | 像素層級刪除（掃描頁）、黑白掃描預覽修正、檔名、誠實結果、頁面縮圖、資安審查文件 | ✅ |
 | v1.4 | 紅色印章 | 彩色掃描的紅色印章偵測與「只除紅墨」清除、清除時逐張影像進度 | ✅ |
+| v1.5 | OCR 版 | `EraserPanda-OCR.html`：沒有文字層的掃描頁以 Tesseract 離線辨識標籤並清除像素；標準版不變 | ✅ |
 
 每個里程碑的細項與完成紀錄寫在下方「進度日誌」。
 
@@ -256,13 +257,24 @@ interface FormatHandler {
 - 灰階 / 黑白掃描沒有顏色可依據 → 不會產生印章發現（仍用框選）
 - 測試：162 → 168 單元測試（`stamps.test.ts`：深紅字也清除、跨頁分組與預選、只除紅墨保留黑字、未選印章不動、驗證掃描、灰階不誤報、進度回報、**以真值比對：模擬乘色印泥 + JPEG 4:2:0 色度減半，無殘影、字保留 > 90%**）；E2E 56 → 62 項（彩色 JPEG 掃描：兩頁同位置印章預選、紅墨清除、印章下的字保留、逐張影像進度、驗證）；樣本 `scanned_color.pdf`
 
+### v1.5.0 OCR 版（`EraserPanda-OCR.html`）
+依據 OCR 試做數據（見上）與使用者「OCR 可以做」的意見；使用者授權持續循環開發。
+- ➕ **兩個版本、同一份原始碼**：`vite build` → 標準版（不含 OCR、CSP 不變）；`vite build --mode ocr` → OCR 版（`@ocr-impl` 指向 `src/ocr/impl.ts`，標準版指向 `none.ts` 由打包時整個移除）。OCR 版 CSP **只多 `'wasm-unsafe-eval'`**，`connect-src 'none'` 不變；`tests/release.test.ts` 檢查兩份 release 檔：標準版沒有、OCR 版有
+- ➕ **離線執行**：Tesseract.js 7 + core（WebAssembly 內嵌於 JS）+ eng / chi_tra `4.0.0_best_int` 模型全部內嵌；語言資料以 `{ code, data }` 直接給 worker（data: URL 自行 base64 解碼，不 fetch）；引擎 JS 放在 worker 原始碼最前面，worker 就不會 `importScripts`。修補 tesseract.js 7 的 bug（以 `{ code, data }` 傳語言時把資料 bytes 當成語言名稱，`src/ocr/workerPatch.ts`，有單元測試鎖住）；過濾 Tesseract 對舊引擎參數的「Parameter not found」警告（只在 OCR worker 內、只濾這一種）
+- ➕ **只處理沒有文字層的掃描頁**（`ocrPages`：整頁影像、頁面沒有任何文字、影像可清除）：有文字層的頁面 v1.3 已處理。使用者按「執行 OCR」才執行（每頁約 2–5 秒），進度視窗逐頁顯示
+- ➕ **可重現**：OCR 結果（字、位置、信心）存進文件（`DocState.ocr` → `ScanContext.ocr`），掃描、清除、驗證都用同一份；比對規則與其他文字相同（CJK 單字分開的 `機` `密` 也能比對，顯示時去掉推測的空白）；命中 → 清除影像上該字的範圍（像素層級）。驗證掃描會解碼影像，只有範圍內仍有字時才算殘留
+- 標準版遇到沒有文字層的掃描頁 → 提示「可改用 OCR 版，或用框選清除」
+- 大小：標準版 2.8MB；OCR 版 13.0MB
+- 已知限制（試做已量測）：斜蓋印章 OCR 讀不到（彩色掃描用 v1.4 紅色印章、其他用框選）；掃描品質差時會漏抓 —— 所以「殘留 0」仍以「本工具沒有處理」清單誠實列出掃描頁
+- 測試：168 → 175 單元測試（`ocr.test.ts`：OCR 頁面判定、影像與座標換算、英文 / 單字切開的中文標籤比對、像素清除、驗證掃描、worker 修補；`release.test.ts` 兩個版本）；E2E 新增 `e2e/ocr.cjs` 10 項（CSP、OCR 實際執行找到英文與中文標籤、不再重複提示、清除、驗證、內文不動、零網路、零 console error），標準版 E2E +1（提示改用 OCR 版）；CI 加跑 OCR 版建置與 E2E；樣本 `scanned_noocr.pdf`
+
 ## 4. 後續可做（Backlog，依價值排序）
 1. 以使用者真實文件回饋調整預設字庫與 Logo 啟發式（誤判 / 漏判案例 → 加入 fixtures）
 2. Excel 工作表層級 customPr（二進位）、MIP 內容標記圖形（MSIPCMContentMarking）整個圖形移除
 3. EMF / WMF 解析以支援向量 Logo 雜湊比對
 4. PDF 表單欄位值（AcroForm `/V`）、Tagged PDF 結構樹中的 `/Alt` `/ActualText`
 5. ODF（.odt / .ods / .odp）
-6. OCR 版（試做已完成，見上方數據；待使用者決定）：沒有文字層的掃描件找印刷標籤 → 交給像素刪除；另出 `EraserPanda-OCR.html`（CSP 多 `'wasm-unsafe-eval'`）
+6. ~~OCR 版~~（v1.5 完成）。之後：版本發佈檔改放 GitHub Releases（每版提交 13MB 的 OCR 版會讓 repo 持續變大）
 6a. ~~紅色印章偵測~~（v1.4 完成）；藍色印章（部分公司用藍色印泥）可沿用同一套「只除墨」方法
 7. 框選區域：共用表單只在部分頁面被框選時，複製一份表單給範圍內頁面再刪除；PowerPoint 以投影片版面渲染後支援框選
 8. 大量掃描頁的清除進度（目前像素刪除期間只顯示「移除選取的項目」）
