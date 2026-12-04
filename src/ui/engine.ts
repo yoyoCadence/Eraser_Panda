@@ -38,6 +38,8 @@ export interface DocState {
   cleanError?: string;
   /** user-drawn removal regions (PDF) */
   regions: Region[];
+  /** OCR results of scanned pages without a text layer (OCR edition) */
+  ocr?: import('../ocr/types').OcrPages;
   /** a background re-scan is running (regions changed) — the panel stays usable */
   rescanning?: boolean;
 }
@@ -66,8 +68,8 @@ export async function scanWithName(format: FormatId, bytes: Uint8Array, ctx: Sca
 }
 
 /** The scan context for one document: shared settings + this file's name and regions. */
-export function docContext(base: ScanContext, doc: Pick<DocState, 'name' | 'regions'>): ScanContext {
-  return { ...base, fileName: doc.name, regions: doc.regions };
+export function docContext(base: ScanContext, doc: Pick<DocState, 'name' | 'regions'> & { ocr?: DocState['ocr'] }): ScanContext {
+  return { ...base, fileName: doc.name, regions: doc.regions, ocr: doc.ocr };
 }
 
 /** Steps of cleaning one file, shown in the progress overlay. */

@@ -1,6 +1,6 @@
 {
   "name": "eraser-panda",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "private": true,
   "description": "Local-only single-HTML tool that strips classification labels, logos and sensitivity metadata from PDF / Office documents.",
   "type": "module",
@@ -14,13 +14,18 @@
     "check": "npm run typecheck && npm run test && npm run build",
     "e2e": "node e2e/smoke.cjs",
     "fixtures": "python3 scripts/make_fixtures.py && python3 scripts/make_pdf_fixtures.py",
-    "release": "vite build && node scripts/release.cjs"
+    "release": "vite build && vite build --mode ocr && node scripts/release.cjs",
+    "build:ocr": "vite build --mode ocr",
+    "e2e:ocr": "node e2e/ocr.cjs"
   },
   "dependencies": {
+    "@tesseract.js-data/chi_tra": "^1.0.0",
+    "@tesseract.js-data/eng": "^1.0.0",
     "fflate": "^0.8.3",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.5.438",
-    "preact": "^11.2.0"
+    "preact": "^11.2.0",
+    "tesseract.js": "^7.0.0"
   },
   "devDependencies": {
     "jsdom": "^31.0.1",

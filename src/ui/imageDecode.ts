@@ -99,3 +99,12 @@ export const browserPixels: PixelCodec = {
     return blob ? new Uint8Array(await blob.arrayBuffer()) : null;
   },
 };
+
+/** PNG bytes of RGBA pixels (input for OCR), via the browser's encoder. */
+export async function encodePng(p: Pixels): Promise<Uint8Array | null> {
+  const g = canvasOf(p.w, p.h);
+  if (!g) return null;
+  g.putImageData(new ImageData(new Uint8ClampedArray(p.data), p.w, p.h), 0, 0);
+  const blob = await new Promise<Blob | null>((r) => g.canvas.toBlob(r, 'image/png'));
+  return blob ? new Uint8Array(await blob.arrayBuffer()) : null;
+}

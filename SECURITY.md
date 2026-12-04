@@ -42,11 +42,24 @@ PDF 預覽用的 pdf.js（Apache-2.0）和 PDF 處理用的 pdf-lib（MIT）原�
 2. **開發者工具**：在 Chrome / Edge 按 F12 →「Network（網路）」分頁 → 處理幾份文件。清單中只會出現 `file:`、`data:`、`blob:` 開頭的項目，沒有任何 `http(s)://`。
 3. **自動化測試**：從原始碼執行 `npm ci && npm run build && npm run e2e`。測試會用無頭 Chrome 處理 Word / Excel / PowerPoint / PDF，並在偵測到任何對外請求時失敗（檢查項目「no network requests」）。
 
+### 2.4 OCR 版（`EraserPanda-OCR.html`）的差異
+
+OCR 版多了離線的文字辨識（Tesseract.js，Apache-2.0；英文 / 繁體中文模型，MIT），用來找出**沒有文字層的掃描頁**上的標籤。與標準版唯一的安全設定差異：
+
+```
+script-src 'unsafe-inline' blob: 'wasm-unsafe-eval'
+```
+
+- `'wasm-unsafe-eval'` 允許執行 WebAssembly（OCR 引擎是 WebAssembly 程式）。它**不允許任何網路連線**：`connect-src 'none'` 與其他限制完全相同。
+- OCR 引擎、worker、語言模型都內嵌在同一個 HTML，以 `blob:` 位址或直接傳入的 bytes 交給 worker，不從任何網址下載。
+- 自動化測試（`npm run build:ocr && npm run e2e:ocr`）實際執行 OCR 並檢查零網路請求；單元測試檢查標準版的 CSP **沒有** `'wasm-unsafe-eval'`、OCR 版有。
+- 不需要 OCR 時請使用標準版。
+
 ## 3. 你拿到的檔案就是審查過的檔案
 
 單一 HTML 檔很容易被複製、轉傳、修改。CSP 也寫在同一個檔案裡，被改過的副本可以把 CSP 和上傳程式一起加進去。所以**只信任雜湊值相符的檔案**。
 
-- 每次發佈，`release/EraserPanda.html.sha256` 都會記錄該版本的 SHA-256，單元測試會檢查兩者一致。
+- 每次發佈，`release/EraserPanda.html.sha256`（OCR 版為 `release/EraserPanda-OCR.html.sha256`）都會記錄該版本的 SHA-256，單元測試會檢查兩者一致。
 - 驗證方式：
   - Windows：`certutil -hashfile EraserPanda.html SHA256`
   - macOS / Linux：`shasum -a 256 EraserPanda.html`

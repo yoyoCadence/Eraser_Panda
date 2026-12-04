@@ -34,6 +34,9 @@ interface Props {
   doc: DocState;
   onSelect: (ids: Set<string>) => void;
   onRegions: (regions: Region[]) => void;
+  /** this edition contains the OCR engine */
+  ocrAvailable?: boolean;
+  onOcr?: () => void;
   onClean: () => void;
   onDownloadAgain: () => void;
 }
@@ -45,7 +48,7 @@ interface Pending {
   to: number;
 }
 
-export function FindingsPanel({ doc, onSelect, onRegions, onClean, onDownloadAgain }: Props) {
+export function FindingsPanel({ doc, onSelect, onRegions, ocrAvailable, onOcr, onClean, onDownloadAgain }: Props) {
   const findings = doc.result?.findings ?? [];
   const [filter, setFilter] = useState('');
   const [focus, setFocus] = useState<{ id: string | null; tick: number }>({ id: null, tick: 0 });
@@ -131,6 +134,26 @@ export function FindingsPanel({ doc, onSelect, onRegions, onClean, onDownloadAga
           </p>
         ))}
       </header>
+
+      {(() => {
+        const pending = (doc.result?.ocrPages ?? []).filter((p) => !doc.ocr?.[p]);
+        if (!pending.length) return null;
+        const list = pending.length > 6 ? `第 ${pending.slice(0, 6).join('、')} 等 ${pending.length} 頁` : `第 ${pending.join('、')} 頁`;
+        return ocrAvailable ? (
+          <div class="ocr-bar" data-testid="ocr-bar">
+            <span>
+              🔍 {list}是<b>沒有文字層的掃描影像</b>：上面的標籤要先用 OCR 辨識才找得到（每頁約 2–5 秒，全部在這台電腦上執行）。
+            </span>
+            <button type="button" class="primary" onClick={onOcr} disabled={busy} data-testid="ocr-run">
+              執行 OCR
+            </button>
+          </div>
+        ) : (
+          <p class="muted small ocr-hint" data-testid="ocr-hint">
+            ℹ️ {list}是沒有文字層的掃描影像：上面的標籤，此版本找不到。可改用 OCR 版（EraserPanda-OCR.html）辨識，或用「✂️ 框選」清除。
+          </p>
+        );
+      })()}
 
       {findings.length === 0 && !isPdf ? (
         <NoFindings />
