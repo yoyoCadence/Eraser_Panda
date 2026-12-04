@@ -19,7 +19,7 @@ const OTHER: LocationKind[] = ['textbox', 'chart', 'formula', 'comment', 'notes'
 const GROUPS: Group[] = [
   { key: 'label', label: '敏感度標籤 / 分級屬性', hint: 'DLP 最常見的觸發來源（隱藏在檔案 metadata）', test: (f) => f.removable && f.location === 'label' },
   { key: 'watermark', label: '浮水印', test: (f) => f.removable && f.location === 'watermark' },
-  { key: 'stamp', label: '紅色印章（彩色掃描）', hint: '依紅色印泥找出；只清除紅色筆跡，底下的黑色文字保留。同一位置出現在多頁的已預選，單一出現的請確認', test: (f) => f.removable && f.location === 'stamp' },
+  { key: 'stamp', label: '印章（彩色掃描）', hint: '依紅色 / 藍色印泥找出；只清除印泥，底下的黑色文字保留。紅色且在多頁同一位置出現的已預選，其他請確認', test: (f) => f.removable && f.location === 'stamp' },
   { key: 'logo', label: 'Logo / 圖片', hint: '依「跨頁重複」「頁首頁尾 / 母片」「符合 Logo 樣本」判斷', test: (f) => f.removable && f.kind === 'image' && f.location !== 'property' && f.location !== 'watermark' && f.location !== 'stamp' },
   { key: 'hf', label: '頁首 / 頁尾 / 母片', test: (f) => f.removable && f.kind !== 'image' && ['header', 'footer', 'master'].includes(f.location) },
   { key: 'body', label: '內文', hint: '刪除內文語句中的字眼可能改變語意，請確認', test: (f) => f.removable && f.kind !== 'image' && f.location === 'body' },
