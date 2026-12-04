@@ -5,6 +5,7 @@ import { applyPlan, scanPageText } from './content/textScan';
 import { dropImageResources, fullyDeletedImages, scanPdfImages } from './images';
 import { scanPdfMetadata } from './metadata';
 import { loadPdf, normRect, savePdf } from './pdfdoc';
+import { erasable, inkInside, runPixelJobs } from './pixels';
 import { scanRegions } from './regions';
 import { scanAnnotations, scanAttachments, scanFormFields, scanOutlines, scanStructTree } from './structure';
 
@@ -15,24 +16,48 @@ async function collect(bytes: Uint8Array, ctx: ScanContext) {
   const form = scanFormFields(doc);
   const units = [...meta.units, ...scanOutlines(doc), ...form.units, ...scanStructTree(doc)];
   const attachments = scanAttachments(doc);
-  const text = scanPageText(doc, compiled, !!ctx.regions?.length);
+  const canErase = (p: import('./content/interpret').ImagePlacement) => erasable(doc, p, ctx.pixels);
+  const text = scanPageText(doc, compiled, !!ctx.regions?.length, canErase);
   const images = await scanPdfImages(doc, text, ctx);
-  const regions = scanRegions(doc, text, ctx.regions ?? []);
+  const regions = await scanRegions(doc, text, ctx.regions ?? [], {
+    erasable: canErase,
+    ink: ctx.verify ? (p, polys) => inkInside(doc, p, polys, ctx.pixels) : undefined,
+  });
   const candidates: Candidate[] = [...regions.candidates, ...text.candidates, ...images, ...unitCandidates(units, compiled), ...meta.candidates, ...scanAnnotations(doc, compiled), ...attachments.candidates];
   const warnings: string[] = [...form.warnings];
   if (text.undecodable > 0) warnings.push(`有 ${text.undecodable} 個字元因字型缺少字元對照表（ToUnicode）而無法辨識，這些文字無法被偵測。`);
   if (!text.result.runs.length && doc.getPageCount() > 0) warnings.push('頁面上沒有可辨識的文字（可能是掃描影像或文字已轉為外框），只能處理 metadata 與註解。');
   const scannedPages = scannedPagesOf(doc, text.result);
-  if (scannedPages.length)
+  if (scannedPages.length) {
+    const pages = `第 ${scannedPages.slice(0, 5).join('、')}${scannedPages.length > 5 ? ' 等' : ''} 頁`;
+    const pageSet = new Set(scannedPages);
+    const canClean = text.result.images.some((im) => pageSet.has(im.page) && canErase(im));
     warnings.push(
-      `第 ${scannedPages.slice(0, 5).join('、')}${scannedPages.length > 5 ? ' 等' : ''} 頁是掃描影像（含 OCR 文字層）：本工具只能移除可搜尋的文字與 metadata，影像中看得到的標籤與 Logo 無法移除。請盡量改用原始電子檔。`,
+      canClean
+        ? `${pages}是掃描影像：OCR 文字層裡找到的標籤，會連同影像上的同一個字一起清除；影像上其他看得到的標籤（例如印章、手寫），請用「✂️ 框選」清除。`
+        : `${pages}是掃描影像，且影像格式無法在此清除：只能移除可搜尋的文字與 metadata，影像中看得到的標籤與 Logo 仍在。請盡量改用原始電子檔。`,
     );
+  }
   return {
     doc,
     candidates,
     warnings,
     regionStats: regions.stats,
-    finalize: [attachments.finalize, form.finalize, () => applyPlan(doc, text), () => dropImageResources(doc, [...text.dropXObjects, ...fullyDeletedImages(text)])],
+    finalize: [
+      attachments.finalize,
+      form.finalize,
+      async () => {
+        // erase pixels first: the content rewrite below then points each affected placement at its erased copy
+        const { replaced } = await runPixelJobs(doc, text.pixelJobs, ctx.pixels);
+        for (const r of replaced) {
+          const m = text.replaces.get(r.p.src.key) ?? new Map<number, string>();
+          m.set(r.p.instr, r.name);
+          text.replaces.set(r.p.src.key, m);
+        }
+      },
+      () => applyPlan(doc, text),
+      () => dropImageResources(doc, [...text.dropXObjects, ...fullyDeletedImages(text)]),
+    ],
   };
 }
 
@@ -58,7 +83,7 @@ export const pdfHandler: FormatHandler = {
   async apply(bytes, ctx, removeIds) {
     const { doc, candidates, finalize } = await collect(bytes, ctx);
     applyCandidates(candidates.filter((c) => c.finding.removable && removeIds.has(c.finding.id)));
-    for (const f of finalize) f();
+    for (const f of finalize) await f();
     return savePdf(doc);
   },
 };

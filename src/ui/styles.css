@@ -414,8 +414,39 @@ button.link {
   background: var(--ok-weak);
 }
 
-.result.bad {
+.result.bad,
+.result.partial {
   background: var(--warn-weak);
+}
+
+.result .blind {
+  margin-top: 6px;
+  color: var(--warn);
+}
+
+.result .blind ul {
+  margin: 2px 0 0;
+  padding-left: 18px;
+}
+
+.result p {
+  margin: 6px 0 0;
+}
+
+.suffix-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.suffix-row input {
+  width: 10em;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
 }
 
 /* ---------- finding groups ---------- */

@@ -119,10 +119,12 @@ export interface RegionStats {
   /** vector graphics (paths) */
   paths: number;
   annots: number;
-  /** objects only partly inside the region (left alone — an image cannot be cut in half) */
+  /** images only partly inside whose pixels cannot be erased (unsupported image format) — left alone */
   partial: number;
   /** objects inside the region that are shared with pages / positions outside it (left alone) */
   shared: number;
+  /** images (scanned pages) only partly inside: the pixels inside the box are erased */
+  erased: number;
   /** pages of the range that exist in the document */
   pages: number;
   /** a few characters of the text found inside (UI only, never written to reports) */
@@ -174,6 +176,13 @@ export interface ScanContext {
   decodeImage?: import('./image').ImageDecoder;
   /** User-drawn removal regions for THIS file (PDF only). */
   regions?: Region[];
+  /** Browser codecs that make scanned-image pixels erasable (JPEG, CCITT, JBIG2 …); in-engine formats work without. */
+  pixels?: import('./image').PixelCodec;
+  /**
+   * Verification scan of a cleaned output: handlers may do extra (slower) checks, e.g. decode images to tell an
+   * already-erased area from one that still has ink.
+   */
+  verify?: boolean;
 }
 
 /** Thrown for problems the user can act on; `message` is shown verbatim in the UI. */

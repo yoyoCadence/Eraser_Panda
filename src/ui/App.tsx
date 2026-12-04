@@ -6,7 +6,7 @@ import { BusyOverlay, type Busy } from './BusyOverlay';
 import { DropZone } from './DropZone';
 import { CLEAN_STEPS, cleanDoc, docContext, download, downloadZip, readAndScan, scanBytes, type DocState } from './engine';
 import { FindingsPanel } from './FindingsPanel';
-import { browserDecode } from './imageDecode';
+import { browserDecode, browserPixels } from './imageDecode';
 import { SettingsDialog } from './SettingsDialog';
 
 let seq = 0;
@@ -56,9 +56,17 @@ export function App() {
     if (acknowledged) action();
     else setConfirm(() => action);
   };
-  const scanCtx = useMemo<ScanContext>(() => ({ rules: buildRules(settings), logoHashes: settings.logoSamples.map((l) => l.hash), decodeImage: browserDecode }), [settings]);
+  // only settings that change what is FOUND re-scan the documents (the output-name suffix does not)
+  const ruleKey = JSON.stringify([settings.languages, settings.disabledRuleIds, settings.customWords, settings.customRegex, settings.logoSamples.map((l) => l.hash)]);
+  const scanCtx = useMemo<ScanContext>(
+    () => ({ rules: buildRules(settings), logoHashes: settings.logoSamples.map((l) => l.hash), decodeImage: browserDecode, pixels: browserPixels }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [ruleKey],
+  );
   const ctxRef = useRef(scanCtx);
   ctxRef.current = scanCtx;
+  const suffixRef = useRef(settings.outputSuffix);
+  suffixRef.current = settings.outputSuffix;
   const docsRef = useRef(docs);
   docsRef.current = docs;
 
@@ -117,7 +125,7 @@ export function App() {
       patch(key, { status: 'cleaning', cleanError: undefined });
       setBusy({ file: doc.name, ...position, step: 0 });
       try {
-        const output = await cleanDoc(doc, ctxRef.current, (step) => setBusy({ file: doc.name, ...position, step }));
+        const output = await cleanDoc(doc, ctxRef.current, (step) => setBusy({ file: doc.name, ...position, step }), suffixRef.current);
         patch(key, { status: 'done', output });
         if (autoDownload) download(output.name, output.bytes);
         return output;
@@ -317,10 +325,7 @@ export function App() {
       </dialog>
 
       <footer class="appfoot">
-        Eraser Panda v{__APP_VERSION__}・所有處理都在你的瀏覽器內完成，頁面不會連上網路・
-        <a href="https://github.com/yoyoCadence/Eraser_Panda" target="_blank" rel="noopener noreferrer">
-          原始碼
-        </a>
+        Eraser Panda v{__APP_VERSION__}・所有處理都在你的瀏覽器內完成，頁面不會連上網路・原始碼：github.com/yoyoCadence/Eraser_Panda
       </footer>
 
       <SettingsDialog

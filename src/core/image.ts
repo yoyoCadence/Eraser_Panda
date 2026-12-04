@@ -7,6 +7,20 @@ export interface Pixels {
   data: Uint8ClampedArray | Uint8Array;
 }
 
+/** Browser-provided codecs for erasing pixels of scanned images (absent in unit tests). */
+export interface PixelCodec {
+  /** Full-resolution decode of an encoded image (JPEG …). */
+  decode(bytes: Uint8Array, mime: string): Promise<Pixels | null>;
+  /**
+   * Render page 1 of `pdf` (a page of w×h points) to exactly w×h pixels — decodes anything pdf.js can draw.
+   * `opaque`: the image covers the whole page (false for stencil masks). Must return null — never a blank
+   * picture — when the image could not be decoded.
+   */
+  renderPdf(pdf: Uint8Array, w: number, h: number, opaque?: boolean): Promise<Pixels | null>;
+  /** Encode RGBA pixels as a baseline JPEG. */
+  encodeJpeg(p: Pixels, quality: number): Promise<Uint8Array | null>;
+}
+
 /** Decodes encoded image bytes (JPEG, GIF, WebP …) to pixels — injected by the browser UI; unavailable in tests. */
 export type ImageDecoder = (bytes: Uint8Array, mime: string) => Promise<Pixels | null>;
 

@@ -196,6 +196,95 @@ def encrypted_pdf():
     w.write(os.path.join(OUT, "encrypted.pdf"))
 
 
+def _raw_pdf(path, page_w, page_h, image_dict, image_data, content):
+    """Minimal PDF writer: one page, one image XObject (raw encoded bytes, e.g. CCITT G4 or JPEG), Helvetica."""
+    objs = []
+    objs.append(b"<< /Type /Catalog /Pages 2 0 R >>")
+    objs.append(b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+    objs.append(
+        f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page_w} {page_h}] /Contents 4 0 R "
+        f"/Resources << /XObject << /Im0 5 0 R >> /Font << /F1 6 0 R >> >> >>".encode()
+    )
+    objs.append(b"<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream")
+    objs.append(("<< " + image_dict + " /Length %d >>\nstream\n" % len(image_data)).encode() + image_data + b"\nendstream")
+    objs.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+    out = bytearray(b"%PDF-1.5\n%\xe2\xe3\xcf\xd3\n")
+    offsets = []
+    for i, body in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % i + body + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+    for o in offsets:
+        out += b"%010d 00000 n \n" % o
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref)
+    with open(path, "wb") as f:
+        f.write(out)
+
+
+def _scan_page(mode):
+    """A 1240×1754 (A4 at 150 dpi) scan with a CONFIDENTIAL stamp, a body line, and the matching invisible OCR layer."""
+    from PIL import Image, ImageDraw, ImageFont
+    from reportlab.pdfbase.pdfmetrics import stringWidth
+
+    W, H = 1240, 1754
+    img = Image.new("L", (W, H), 255 if mode == "1" else 236)
+    dr = ImageDraw.Draw(img)
+    big = ImageFont.load_default(size=44)
+    body = ImageFont.load_default(size=30)
+    lines = [("CONFIDENTIAL", (140, 150), big), ("Quarterly report for the board", (140, 420), body)]
+    dr.rectangle([110, 120, 560, 230], outline=0, width=4)
+    ocr = []
+    pw, ph = 595.28, 841.89
+    for text, (x, y), font in lines:
+        dr.text((x, y), text, fill=0, font=font)
+        x0, y0, x1, y1 = dr.textbbox((x, y), text, font=font)
+        # OCR layer: Helvetica stretched (Tz) over the word box, baseline at the bottom of the box
+        size = (y1 - y0) * ph / H
+        width = (x1 - x0) * pw / W
+        tz = 100 * width / stringWidth(text, "Helvetica", size)
+        ocr.append(f"BT 3 Tr /F1 {size:.2f} Tf {tz:.1f} Tz 1 0 0 1 {x0 * pw / W:.2f} {ph - y1 * ph / H:.2f} Tm ({text}) Tj ET")
+    if mode == "1":
+        img = img.convert("1")
+    content = (f"q {pw} 0 0 {ph} 0 0 cm /Im0 Do Q\n" + "\n".join(ocr)).encode()
+    return img, content, pw, ph
+
+
+def scanned_bw_pdf():
+    """Black-and-white scan, CCITT Group 4 compressed — what most office scanners produce for documents."""
+    img, content, pw, ph = _scan_page("1")
+    buf = io.BytesIO()
+    img.save(buf, format="TIFF", compression="group4", strip_size=1 << 30)
+    buf.seek(0)
+    from PIL import Image
+
+    t = Image.open(buf)
+    offsets, counts = t.tag_v2[273], t.tag_v2[279]
+    assert len(offsets) == 1, "expected a single strip"
+    data = buf.getvalue()[offsets[0] : offsets[0] + counts[0]]
+    black_is_1 = "true" if t.tag_v2.get(262, 0) == 1 else "false"
+    w, h = img.size
+    _raw_pdf(
+        os.path.join(OUT, "scanned_bw.pdf"), pw, ph,
+        f"/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent 1 "
+        f"/Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns {w} /Rows {h} /BlackIs1 {black_is_1} >>",
+        data, content,
+    )
+
+
+def scanned_jpeg_pdf():
+    """Greyscale scan, JPEG compressed (off-white paper)."""
+    img, content, pw, ph = _scan_page("L")
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=85)
+    w, h = img.size
+    _raw_pdf(
+        os.path.join(OUT, "scanned_jpeg.pdf"), pw, ph,
+        f"/Type /XObject /Subtype /Image /Width {w} /Height {h} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode",
+        buf.getvalue(), content,
+    )
+
+
 if __name__ == "__main__":
     office_pdf()
     incremental_pdf()
@@ -204,6 +293,8 @@ if __name__ == "__main__":
     form_pdf()
     tagged_pdf()
     scanned_pdf()
-    for name in ("office.pdf", "incremental.pdf", "reportlab.pdf", "encrypted.pdf", "form.pdf", "tagged.pdf", "scanned.pdf"):
+    scanned_bw_pdf()
+    scanned_jpeg_pdf()
+    for name in ("office.pdf", "incremental.pdf", "reportlab.pdf", "encrypted.pdf", "form.pdf", "tagged.pdf", "scanned.pdf", "scanned_bw.pdf", "scanned_jpeg.pdf"):
         r = PdfReader(os.path.join(OUT, name))
         print(name, len(r.pages), "pages")

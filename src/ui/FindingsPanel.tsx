@@ -23,7 +23,7 @@ const GROUPS: Group[] = [
   { key: 'hf', label: '頁首 / 頁尾 / 母片', test: (f) => f.removable && f.kind !== 'image' && ['header', 'footer', 'master'].includes(f.location) },
   { key: 'body', label: '內文', hint: '刪除內文語句中的字眼可能改變語意，請確認', test: (f) => f.removable && f.kind !== 'image' && f.location === 'body' },
   { key: 'other', label: '文字方塊 / 圖表 / 公式 / 註解 / 備忘稿', test: (f) => f.removable && f.kind !== 'image' && OTHER.includes(f.location) },
-  { key: 'property', label: '文件屬性 / 身分資訊 / 縮圖', test: (f) => f.removable && f.location === 'property' },
+  { key: 'property', label: '檔名 / 文件屬性 / 身分資訊 / 縮圖', test: (f) => f.removable && f.location === 'property' },
   { key: 'report', label: '僅提示（無法自動處理）', hint: '請在原始軟體中手動修改', test: (f) => !f.removable },
 ];
 
@@ -164,7 +164,7 @@ export function FindingsPanel({ doc, onSelect, onRegions, onClean, onDownloadAga
               ⚠️ {doc.cleanError}
             </p>
           )}
-          {doc.output && <CleanResult output={doc.output} onDownloadAgain={onDownloadAgain} />}
+          {doc.output && <CleanResult output={doc.output} warnings={doc.result?.warnings ?? []} onDownloadAgain={onDownloadAgain} />}
 
           <div class={hasPreview ? 'split' : ''}>
           <div class="groups">
@@ -428,19 +428,35 @@ function RegionRow({ index, region, pageCount, stats, finding, checked, disabled
   );
 }
 
-function CleanResult({ output, onDownloadAgain }: { output: NonNullable<DocState['output']>; onDownloadAgain: () => void }) {
+function CleanResult({ output, warnings, onDownloadAgain }: { output: NonNullable<DocState['output']>; warnings: string[]; onDownloadAgain: () => void }) {
   const rawBad = output.raw.length > 0 && !output.rawExpected;
-  const ok = output.residual === 0 && !rawBad;
+  const verified = output.residual === 0 && !rawBad;
+  const manual = output.report.manual.length;
+  const kept = output.report.kept.length;
+  // what the tool could NOT do for this file — "residual 0" only means "nothing left that this tool looks for"
+  const blind = [...warnings, manual ? `${manual} 項只能在原始軟體中手動處理（見「僅提示」）` : '', kept ? `你保留了 ${kept} 項例外` : ''].filter(Boolean);
+  const state = !verified ? 'bad' : blind.length ? 'partial' : 'good';
   return (
-    <div class={`result ${ok ? 'good' : 'bad'}`} data-testid="clean-result">
+    <div class={`result ${state}`} data-testid="clean-result" data-state={state}>
       <div>
         <div>
-          {ok ? '✅' : '⚠️'} 已產生 <b>{output.name}</b>：移除 {output.removed} 項{output.kept > 0 && `、保留例外 / 手動項目 ${output.kept} 項`}
+          {state === 'good' ? '✅' : '⚠️'} 已產生 <b>{output.name}</b>：移除 {output.removed} 項{output.kept > 0 && `、保留例外 / 手動項目 ${output.kept} 項`}
         </div>
         <div class="small">
           驗證：重新掃描殘留 <b>{output.residual}</b>・原始位元組殘留 <b data-testid="raw-residual">{output.raw.length}</b>
           {output.raw.length > 0 && output.rawExpected && '（含你保留的項目）'}
         </div>
+        {blind.length > 0 && (
+          <div class="blind" data-testid="blind-spots">
+            <b class="small">上傳仍可能被擋：以下是本工具沒有處理的部分</b>
+            <ul class="small">
+              {blind.map((b) => (
+                <li key={b}>{b}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+        <p class="small muted">「殘留 0」代表本工具找的標籤都清掉了。DLP 也可能比對內容本身（個資、財務數字、文件指紋）——那不是標籤誤報，本工具不處理。</p>
         {output.raw.length > 0 && (
           <details class="raw-details">
             <summary>查看原始位元組中的殘留位置</summary>

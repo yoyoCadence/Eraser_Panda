@@ -143,6 +143,18 @@ export function SettingsDialog({ open, settings, onClose, onSave }: Props) {
           {regexError && <p class="error">{regexError}</p>}
         </fieldset>
 
+        <fieldset>
+          <legend>輸出檔名</legend>
+          <p class="muted">
+            加在清除後檔名後面的字。檔名裡的分級字眼會列在發現清單中，預設一併移除（可設為例外）。留空 = 沿用原檔名（「_clean」這類字樣本身也可能引起注意）。
+          </p>
+          <label class="suffix-row">
+            原檔名
+            <input type="text" value={draft.outputSuffix} maxLength={40} onInput={(e) => setDraft({ ...draft, outputSuffix: e.currentTarget.value })} data-testid="output-suffix" />
+            .副檔名
+          </label>
+        </fieldset>
+
         <p class="muted small">設定只儲存在這台電腦的瀏覽器中。可匯出成檔案分享給同事，對方匯入後即使用相同規則。</p>
         <div class="dialog-actions">
           <button

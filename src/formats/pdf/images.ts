@@ -48,7 +48,7 @@ interface Decoded {
 }
 
 /** Best-effort decode of an image XObject into RGBA pixels (or the raw JPEG for the browser to decode). */
-export function decodePdfImage(doc: PDFDocument, stream: PDFRawStream): Decoded {
+export function decodePdfImage(doc: PDFDocument, stream: PDFRawStream, maxPixels = 4_000_000): Decoded {
   const d = stream.dict;
   const filters = (() => {
     const f = d.lookup(PDFName.of('Filter'));
@@ -62,7 +62,7 @@ export function decodePdfImage(doc: PDFDocument, stream: PDFRawStream): Decoded 
   const w = num(d.lookup(PDFName.of('Width'))) ?? 0;
   const h = num(d.lookup(PDFName.of('Height'))) ?? 0;
   const bpc = num(d.lookup(PDFName.of('BitsPerComponent'))) ?? 8;
-  if (!w || !h || w * h > 4_000_000 || (bpc !== 8 && bpc !== 1)) return {};
+  if (!w || !h || w * h > maxPixels || (bpc !== 8 && bpc !== 1)) return {};
   let data = streamBytes(stream);
   if (!data) return {};
   const cs = colorSpace(doc, d.lookup(PDFName.of('ColorSpace')));
@@ -100,7 +100,7 @@ export function decodePdfImage(doc: PDFDocument, stream: PDFRawStream): Decoded 
   return { pixels: { w, h, data: out } };
 }
 
-function colorSpace(doc: PDFDocument, cs: PDFObject | undefined): { n: number; toRgb: (c: number[]) => [number, number, number] } | undefined {
+export function colorSpace(doc: PDFDocument, cs: PDFObject | undefined): { n: number; toRgb: (c: number[]) => [number, number, number] } | undefined {
   const name = nameOf(cs);
   const rgb = { n: 3, toRgb: (c: number[]) => [c[0]!, c[1]!, c[2]!] as [number, number, number] };
   const gray = { n: 1, toRgb: (c: number[]) => [c[0]!, c[0]!, c[0]!] as [number, number, number] };
@@ -287,13 +287,13 @@ export async function scanPdfImages(doc: PDFDocument, scan: PdfTextScan, ctx: Sc
   return out;
 }
 
-/** Image XObjects every interpreted placement of which is being deleted (by logo findings or regions). */
+/** Image XObjects every interpreted placement of which is deleted or replaced (logo findings, regions, pixel erasure). */
 export function fullyDeletedImages(scan: PdfTextScan): PDFRef[] {
   const status = new Map<string, { ref: PDFRef; all: boolean }>();
   for (const p of scan.result.images) {
     if (!p.ref) continue;
     const k = p.ref.toString();
-    const deleted = !!scan.deletes.get(p.src.key)?.has(p.instr);
+    const deleted = !!scan.deletes.get(p.src.key)?.has(p.instr) || !!scan.replaces.get(p.src.key)?.has(p.instr);
     const cur = status.get(k);
     status.set(k, { ref: p.ref, all: (cur ? cur.all : true) && deleted });
   }

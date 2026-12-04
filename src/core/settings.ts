@@ -1,3 +1,4 @@
+import { sanitizeSuffix } from './fileName';
 import { DEFAULT_RULES, userRule } from './rules';
 import type { Rule } from './types';
 
@@ -22,6 +23,8 @@ export interface Settings {
   customRegex: string[];
   /** User-supplied logo samples: perceptual hash + a small thumbnail for display. */
   logoSamples: Array<{ name: string; hash: string; thumb: string }>;
+  /** Appended to output file names ("" keeps the original name, minus any removed labels). */
+  outputSuffix: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -31,6 +34,7 @@ export const DEFAULT_SETTINGS: Settings = {
   customWords: [],
   customRegex: [],
   logoSamples: [],
+  outputSuffix: '_clean',
 };
 
 const KEY = 'eraser-panda:settings:v1';
@@ -74,6 +78,7 @@ export function sanitizeSettings(input: unknown): Settings {
       .map((x) => ({ name: String(x.name ?? 'logo').slice(0, 80), hash: x.hash, thumb: x.thumb }))
       .slice(0, 20);
   }
+  if (typeof o.outputSuffix === 'string') s.outputSuffix = sanitizeSuffix(o.outputSuffix);
   return s;
 }
 

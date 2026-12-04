@@ -1,4 +1,4 @@
-import { PDFDocument, PDFName } from 'pdf-lib';
+import { PDFDocument, PDFName, PDFRawStream } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_RULES } from '../src/core/rules';
 import { pageList, pagesLabel } from '../src/core/pages';
@@ -168,9 +168,16 @@ describe('PDF removal regions', () => {
     expect(Math.abs((await x0(out)) - (await x0(input)))).toBeLessThan(0.01);
   });
 
-  it('leaves images that are only partly inside, and reports them', async () => {
-    const { scan, out } = await run(await makePdf(1), [{ id: 'p', rect: { x: 0.86, y: 0, w: 0.02, h: 0.1 }, from: 1, to: 1 }]);
-    expect(scan.regionStats!.p).toMatchObject({ images: 0, partial: 1 });
+  it('leaves images that are only partly inside and cannot be erased (no decoder for the format), and reports them', async () => {
+    const doc = await PDFDocument.create();
+    const c = doc.context;
+    // a JPEG: without the browser's decoder its pixels cannot be erased here
+    const jpg = c.register(PDFRawStream.of(c.obj({ Type: 'XObject', Subtype: 'Image', Width: 8, Height: 8, ColorSpace: 'DeviceGray', BitsPerComponent: 8, Filter: 'DCTDecode', Length: 4 }) as never, new Uint8Array([0xff, 0xd8, 0xff, 0xd9])));
+    const page = doc.addPage([600, 800]);
+    page.node.set(PDFName.of('Contents'), c.register(c.flateStream('q 60 0 0 30 500 750 cm /J Do Q')));
+    page.node.set(PDFName.of('Resources'), c.obj({ XObject: { J: jpg } }));
+    const { scan, out } = await run(await doc.save(), [{ id: 'p', rect: { x: 0.86, y: 0, w: 0.02, h: 0.1 }, from: 1, to: 1 }]);
+    expect(scan.regionStats!.p).toMatchObject({ images: 0, erased: 0, partial: 1 });
     expect(scan.findings.some((f) => f.kind === 'region')).toBe(false); // nothing removable → no finding
     expect(latin1(out)).toMatch(/\/Subtype\s*\/Image/);
   });

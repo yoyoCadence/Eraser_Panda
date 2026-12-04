@@ -7,14 +7,18 @@
  */
 import * as pdfjs from 'pdfjs-dist';
 import workerCode from 'pdfjs-dist/build/pdf.worker.min.mjs?raw';
+import jbig2Fallback from 'pdfjs-dist/wasm/jbig2_nowasm_fallback.js?raw';
+import openjpegFallback from 'pdfjs-dist/wasm/openjpeg_nowasm_fallback.js?raw';
+import { workerSource } from './workerPatch';
 
 let ready = false;
 
 function setup(): void {
   if (ready) return;
   ready = true;
-  const url = URL.createObjectURL(new Blob([workerCode], { type: 'text/javascript' }));
-  pdfjs.GlobalWorkerOptions.workerSrc = url;
+  const blobUrl = (code: string) => URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+  const fallbacks = { 'jbig2_nowasm_fallback.js': blobUrl(jbig2Fallback), 'openjpeg_nowasm_fallback.js': blobUrl(openjpegFallback) };
+  pdfjs.GlobalWorkerOptions.workerSrc = blobUrl(workerSource(workerCode, fallbacks));
 }
 
 export type PdfJsDoc = pdfjs.PDFDocumentProxy;
