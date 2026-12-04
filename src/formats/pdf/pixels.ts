@@ -29,7 +29,27 @@ export type Poly = Array<[number, number]>;
 export interface PixelJob {
   p: ImagePlacement;
   polys: Poly[];
+  /**
+   * 'area' (default): every pixel inside the polygons becomes paper.
+   * 'ink': only RED ink inside the polygons is removed (a rubber stamp), so black text under it survives.
+   */
+  mode?: 'area' | 'ink';
 }
+
+/**
+ * Stamp-red ink, judged by hue rather than brightness (strict: detection, and checking nothing is left). Dark red
+ * strokes — dense ink, a maroon stamp — count too: a bright-only test would erase a stamp's frame, leave its darker
+ * lettering readable, and still report the stamp as gone.
+ */
+export const isRedInk = (r: number, g: number, b: number) => {
+  const gb = Math.max(g, b);
+  return r >= 60 && r - gb >= 40 && r >= 1.8 * gb;
+};
+/** Reddish (loose: anti-aliased stamp edges and JPEG colour bleed), used when erasing. */
+const isReddish = (r: number, g: number, b: number) => {
+  const gb = Math.max(g, b);
+  return r - gb >= 22 && r >= 1.3 * gb + 8;
+};
 
 type Route = 'engine' | 'decode' | 'render';
 type Kind = 'mask' | 'bw' | 'color';
@@ -277,42 +297,183 @@ const keyOf = (p: ImagePlacement) => `${p.src.key}#${p.instr}`;
  * Run all pixel jobs: one re-encoded copy per affected placement, registered under a fresh name in the page's
  * resources. Returns the replacements for the content-stream rewrite. Throws if a rewritten image fails its check.
  */
-export async function runPixelJobs(doc: PDFDocument, jobs: readonly PixelJob[], codec?: PixelCodec): Promise<EraseResult> {
-  const byPlacement = new Map<string, { p: ImagePlacement; polys: Poly[] }>();
+export async function runPixelJobs(doc: PDFDocument, jobs: readonly PixelJob[], codec?: PixelCodec, onProgress?: (done: number, total: number) => void | Promise<void>): Promise<EraseResult> {
+  const byPlacement = new Map<string, { p: ImagePlacement; area: Poly[]; ink: Poly[] }>();
   for (const j of jobs) {
     const k = keyOf(j.p);
-    const cur = byPlacement.get(k);
-    if (cur) cur.polys.push(...j.polys);
-    else byPlacement.set(k, { p: j.p, polys: [...j.polys] });
+    const cur = byPlacement.get(k) ?? { p: j.p, area: [], ink: [] };
+    (j.mode === 'ink' ? cur.ink : cur.area).push(...j.polys);
+    byPlacement.set(k, cur);
   }
   const replaced: EraseResult['replaced'] = [];
   let n = 0;
-  for (const { p, polys } of byPlacement.values()) {
+  let done = 0;
+  const total = byPlacement.size;
+  for (const { p, area, ink } of byPlacement.values()) {
+    await onProgress?.(done++, total);
     if (!erasable(doc, p, codec)) continue;
     const s = doc.context.lookup(p.ref!) as PDFRawStream;
     const img = await load(doc, s, codec);
     if (!img) throw new Error('無法解碼掃描影像，影像上的範圍沒有被清除');
     const { w, h } = img.px;
-    const { mask, count, box } = pixelMask(p, w, h, polys);
-    if (!count) continue;
-    const fill: [number, number, number] = img.kind === 'color' ? paperColour(img.px, mask, box) : [255, 255, 255];
     const data = img.px.data;
-    for (let i = 0; i < w * h; i++) {
-      if (!mask[i]) continue;
-      data[i * 4] = fill[0];
-      data[i * 4 + 1] = fill[1];
-      data[i * 4 + 2] = fill[2];
-      if (img.smask) img.smask[i] = 0; // fully transparent: not even the outline of what was there survives
+    const a = pixelMask(p, w, h, area);
+    // ink: only reddish pixels inside the polygons, grown by one pixel to take the anti-aliased fringe too
+    const inkPolys = img.kind === 'color' ? ink : [];
+    const k = pixelMask(p, w, h, inkPolys);
+    const inkErase = new Uint8Array(w * h);
+    let inkCount = 0;
+    if (k.count) {
+      for (let i = 0; i < w * h; i++) if (k.mask[i] && isReddish(data[i * 4]!, data[i * 4 + 1]!, data[i * 4 + 2]!)) inkErase[i] = 1;
+      // The stroke zone: two pixels around the red. JPEG keeps colour at half resolution, so a stroke's edge is dark
+      // but barely red — left alone, those pixels draw a grey outline of the stamp that is still readable.
+      for (let pass = 0; pass < 2; pass++) {
+        const grown = inkErase.slice();
+        for (let y = 0; y < h; y++)
+          for (let x = 0; x < w; x++) {
+            const i = y * w + x;
+            if (!inkErase[i]) continue;
+            if (x > 0 && k.mask[i - 1]) grown[i - 1] = 1;
+            if (x < w - 1 && k.mask[i + 1]) grown[i + 1] = 1;
+            if (y > 0 && k.mask[i - w]) grown[i - w] = 1;
+            if (y < h - 1 && k.mask[i + w]) grown[i + w] = 1;
+          }
+        inkErase.set(grown);
+      }
+      for (let i = 0; i < w * h; i++) if (inkErase[i]) inkCount++;
     }
+    if (!a.count && !inkCount) continue;
+    if (a.count) {
+      const fill: [number, number, number] = img.kind === 'color' ? paperColour(img.px, a.mask, a.box) : [255, 255, 255];
+      for (let i = 0; i < w * h; i++) {
+        if (!a.mask[i]) continue;
+        data[i * 4] = fill[0];
+        data[i * 4 + 1] = fill[1];
+        data[i * 4 + 2] = fill[2];
+        if (img.smask) img.smask[i] = 0; // fully transparent: not even the outline of what was there survives
+      }
+    }
+    if (inkCount) unstamp(img.px, k.mask, inkErase);
     const stream = await encode(doc, s, img, codec);
-    await selfCheck(doc, stream, mask, count, codec);
+    await selfCheck(doc, stream, codec, (px) => {
+      if (a.count && hasInk(px, a.mask, a.count)) return '清除範圍內仍有內容';
+      if (k.count && redLeft(px, k.mask) > Math.max(3, k.count * 0.002)) return '印章範圍內仍有紅色';
+      return null;
+    });
     const ref = doc.context.register(stream);
     const name = freshName(doc, p, ++n);
     const xo = xobjects(doc, p);
     xo.set(PDFName.of(name), ref);
     replaced.push({ p, name });
   }
+  await onProgress?.(total, total);
   return { replaced };
+}
+
+/**
+ * Lift red ink off the pixels marked in `ink`, restoring what was printed under it.
+ *
+ * Ink multiplies with what lies under it. Red ink lets most red light through (transmission tR) and little green /
+ * blue (tGB). For a pixel with ink coverage a (0..1) over a page of brightness `base` (0 black … 1 paper):
+ *   red   = base · (1 − a·(1 − tR))        green/blue = base · (1 − a·(1 − tGB))
+ * Two channels, two unknowns: the green/red ratio gives a, then red gives base. The pixel is repainted as paper at
+ * that brightness. Stamp on paper → paper; stamp over black text → black text again; plain grey text that merely
+ * borders the stamp (a ≈ 0) keeps its brightness. Both transmissions are measured from the stamp itself.
+ */
+function unstamp(px: Pixels, area: Uint8Array, ink: Uint8Array): void {
+  const d = px.data;
+  const w = px.w;
+  const h = px.h;
+  // Print the stamp may cover: neutral dark pixels, grown by 3 px. A dark, strongly red pixel near print is ink over
+  // that print (keep the print); far from any print it is dense ink on paper (a stamp's darker lettering) → paper.
+  const nearPrint = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) {
+    if (!area[i]) continue;
+    const r = d[i * 4]!;
+    const g = d[i * 4 + 1]!;
+    const b = d[i * 4 + 2]!;
+    if (Math.max(r, g, b) < 120 && r - Math.max(g, b) < 12) nearPrint[i] = 1;
+  }
+  for (let pass = 0; pass < 2; pass++) {
+    // separable 3-px dilation: rows, then columns
+    const src = nearPrint.slice();
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        if (nearPrint[i]) continue;
+        for (let k = 1; k <= 3; k++) {
+          const j = pass === 0 ? (x - k >= 0 ? i - k : -1) : y - k >= 0 ? i - k * w : -1;
+          const l = pass === 0 ? (x + k < w ? i + k : -1) : y + k < h ? i + k * w : -1;
+          if ((j >= 0 && src[j]) || (l >= 0 && src[l])) {
+            nearPrint[i] = 1;
+            break;
+          }
+        }
+      }
+  }
+  const paper = paperUnder(px, area, ink);
+  const [pR, pG, pB] = paper.map((v) => Math.max(1, v)) as [number, number, number];
+  const tRs: number[] = [];
+  const tGBs: number[] = [];
+  for (let i = 0; i < ink.length; i++) {
+    if (!ink[i] || !isRedInk(d[i * 4]!, d[i * 4 + 1]!, d[i * 4 + 2]!) || d[i * 4]! < pR * 0.5) continue; // stamp on paper
+    tRs.push(d[i * 4]! / pR);
+    tGBs.push((d[i * 4 + 1]! / pG + d[i * 4 + 2]! / pB) / 2);
+  }
+  const median = (a: number[], fallback: number) => (a.length ? a.sort((x, y) => x - y)[a.length >> 1]! : fallback);
+  const tR = Math.min(1, Math.max(0.4, median(tRs, 0.8)));
+  const tGB = Math.min(tR - 0.05, Math.max(0, median(tGBs, 0.15)));
+  for (let i = 0; i < ink.length; i++) {
+    if (!ink[i]) continue;
+    const r = d[i * 4]! / pR;
+    const g = Math.max(0.01, (d[i * 4 + 1]! / pG + d[i * 4 + 2]! / pB) / 2);
+    const q = r / g; // > 1 where there is red ink
+    const a = q <= 1 ? 0 : Math.min(1, Math.max(0, (q - 1) / (q * (1 - tGB) - (1 - tR))));
+    let base = Math.min(1, Math.max(0, r / (1 - a * (1 - tR))));
+    // What is left after lifting the ink is either print (dark) or paper. Grey in the stroke zone is the stamp's own
+    // residue — JPEG stores colour at half resolution, so a stroke's edge keeps its darkness but loses most of its red
+    // and the lift above underestimates the paper. It would trace the stamp's shape, so it becomes paper: below 0.6
+    // for neutral pixels, below 0.35 where the pixel was visibly tinted red (ink was there). Black print is ~0.1.
+    const redness = d[i * 4]! - Math.max(d[i * 4 + 1]!, d[i * 4 + 2]!);
+    const tinted = redness > 8;
+    if (base > (tinted ? 0.35 : 0.6)) base = 1;
+    else if (redness >= 30 && !nearPrint[i]) base = 1; // dense ink with no print nearby: the stamp's own stroke
+    d[i * 4] = Math.round(pR * base);
+    d[i * 4 + 1] = Math.round(pG * base);
+    d[i * 4 + 2] = Math.round(pB * base);
+  }
+}
+
+/** Median of the bright, non-red pixels in the stamp's area: the paper the stamp sits on. */
+function paperUnder(px: Pixels, area: Uint8Array, ink: Uint8Array): [number, number, number] {
+  const hist = [new Uint32Array(256), new Uint32Array(256), new Uint32Array(256)];
+  let n = 0;
+  const d = px.data;
+  for (let i = 0; i < area.length; i++) {
+    if (!area[i] || ink[i]) continue;
+    const r = d[i * 4]!;
+    const g = d[i * 4 + 1]!;
+    const b = d[i * 4 + 2]!;
+    if ((r * 3 + g * 6 + b) / 10 < 150) continue; // text, not paper
+    hist[0]![r]!++;
+    hist[1]![g]!++;
+    hist[2]![b]!++;
+    n++;
+  }
+  if (!n) return [255, 255, 255];
+  const med = (h: Uint32Array) => {
+    let acc = 0;
+    for (let v = 0; v < 256; v++) if ((acc += h[v]!) * 2 >= n) return v;
+    return 255;
+  };
+  return [med(hist[0]!), med(hist[1]!), med(hist[2]!)];
+}
+
+/** Strictly red pixels left inside a mask. */
+export function redLeft(px: Pixels, mask: Uint8Array): number {
+  let n = 0;
+  for (let i = 0; i < mask.length; i++) if (mask[i] && isRedInk(px.data[i * 4]!, px.data[i * 4 + 1]!, px.data[i * 4 + 2]!)) n++;
+  return n;
 }
 
 function xobjects(doc: PDFDocument, p: ImagePlacement): PDFDict {
@@ -386,8 +547,8 @@ async function encode(doc: PDFDocument, original: PDFRawStream, img: Loaded, cod
   return ctx.flateStream(raw, { ...base, ColorSpace: gray ? 'DeviceGray' : 'DeviceRGB', BitsPerComponent: 8 } as never);
 }
 
-/** Decode the rewritten image and make sure the erased area really is uniform paper now. */
-async function selfCheck(doc: PDFDocument, s: PDFRawStream, mask: Uint8Array, count: number, codec?: PixelCodec): Promise<void> {
+/** Decode the rewritten image and run `problem` on it: any message aborts the whole clean. */
+async function selfCheck(doc: PDFDocument, s: PDFRawStream, codec: PixelCodec | undefined, problem: (px: Pixels) => string | null): Promise<void> {
   const isJpeg = filtersOf(s.dict).includes('DCTDecode');
   let px: Pixels | null | undefined;
   if (s.dict.lookup(PDFName.of('ImageMask'))) {
@@ -400,7 +561,14 @@ async function selfCheck(doc: PDFDocument, s: PDFRawStream, mask: Uint8Array, co
     px = decodePdfImage(doc, copy, MAX_PIXELS).pixels;
   }
   if (!px) throw new Error('清除後的影像無法重新解碼驗證');
-  if (hasInk(px, mask, count)) throw new Error('影像清除驗證失敗：清除範圍內仍有內容');
+  const msg = problem(px);
+  if (msg) throw new Error(`影像清除驗證失敗：${msg}`);
+}
+
+/** Full-resolution RGBA of an image XObject (null when it cannot be decoded here). */
+export async function loadPixels(doc: PDFDocument, s: PDFRawStream, codec?: PixelCodec): Promise<{ px: Pixels; color: boolean } | null> {
+  const img = await load(doc, s, codec);
+  return img && { px: img.px, color: img.kind === 'color' };
 }
 
 /** Verification helper: does this placement's image still show something inside the polygons? */

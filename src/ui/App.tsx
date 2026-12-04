@@ -125,7 +125,7 @@ export function App() {
       patch(key, { status: 'cleaning', cleanError: undefined });
       setBusy({ file: doc.name, ...position, step: 0 });
       try {
-        const output = await cleanDoc(doc, ctxRef.current, (step) => setBusy({ file: doc.name, ...position, step }), suffixRef.current);
+        const output = await cleanDoc(doc, ctxRef.current, (step, detail) => setBusy({ file: doc.name, ...position, step, detail }), suffixRef.current);
         patch(key, { status: 'done', output });
         if (autoDownload) download(output.name, output.bytes);
         return output;

@@ -5,6 +5,8 @@ export interface Busy {
   total: number;
   /** index into the step list */
   step: number;
+  /** finer progress inside the current step, e.g. "清除掃描影像 12 / 87" */
+  detail?: string;
 }
 
 /**
@@ -25,6 +27,12 @@ export function BusyOverlay({ busy, steps }: { busy: Busy; steps: readonly strin
             {steps.map((s, i) => (
               <li key={s} class={i < busy.step ? 'done' : i === busy.step ? 'now' : ''}>
                 {i < busy.step ? '✓' : i === busy.step ? '›' : '·'} {s}
+                {i === busy.step && busy.detail && (
+                  <span class="busy-detail" data-testid="busy-detail">
+                    {' '}
+                    （{busy.detail}）
+                  </span>
+                )}
               </li>
             ))}
           </ol>

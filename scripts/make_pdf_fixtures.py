@@ -285,6 +285,52 @@ def scanned_jpeg_pdf():
     )
 
 
+def scanned_color_pdf():
+    """Two-page colour scan (JPEG) with the same red 機密 rubber stamp, tilted and stamped over body text."""
+    from PIL import Image, ImageChops, ImageDraw, ImageFont
+
+    W, H = 1240, 1754
+    pw, ph = 595.28, 841.89
+    zh = ImageFont.truetype("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc", 64)
+    body = ImageFont.load_default(size=30)
+    pages = []
+    for n in (1, 2):
+        img = Image.new("RGB", (W, H), (244, 241, 232))
+        d = ImageDraw.Draw(img)
+        for i in range(14):
+            d.text((140, 300 + i * 52), f"Line {i + 1}: inspection result for item {n * 100 + i} accepted", fill=(25, 25, 25), font=body)
+        stamp = Image.new("RGB", (300, 150), (255, 255, 255))
+        sd = ImageDraw.Draw(stamp)
+        sd.rectangle([4, 4, 295, 145], outline=(200, 30, 40), width=8)
+        sd.text((70, 36), "機密", font=zh, fill=(200, 30, 40))
+        stamp = stamp.rotate(-8, expand=True, fillcolor=(255, 255, 255), resample=Image.BICUBIC)
+        layer = Image.new("RGB", (W, H), (255, 255, 255))
+        layer.paste(stamp, (560, 380))
+        img = ImageChops.multiply(img, layer)  # ink over print: black text stays black under the red
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=88)
+        pages.append(buf.getvalue())
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>"]
+    for k, data in enumerate(pages):
+        page_no, content_no, image_no = 3 + 3 * k, 4 + 3 * k, 5 + 3 * k
+        content = f"q {pw} 0 0 {ph} 0 0 cm /Im0 Do Q".encode()
+        objs.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {pw} {ph}] /Contents {content_no} 0 R /Resources << /XObject << /Im0 {image_no} 0 R >> >> >>".encode())
+        objs.append(b"<< /Length %d >>\nstream\n" % len(content) + content + b"\nendstream")
+        objs.append(f"<< /Type /XObject /Subtype /Image /Width {W} /Height {H} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {len(data)} >>\nstream\n".encode() + data + b"\nendstream")
+    out = bytearray(b"%PDF-1.5\n%\xe2\xe3\xcf\xd3\n")
+    offsets = []
+    for i, body_ in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % i + body_ + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+    for o in offsets:
+        out += b"%010d 00000 n \n" % o
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref)
+    with open(os.path.join(OUT, "scanned_color.pdf"), "wb") as f:
+        f.write(out)
+
+
 if __name__ == "__main__":
     office_pdf()
     incremental_pdf()
@@ -295,6 +341,7 @@ if __name__ == "__main__":
     scanned_pdf()
     scanned_bw_pdf()
     scanned_jpeg_pdf()
-    for name in ("office.pdf", "incremental.pdf", "reportlab.pdf", "encrypted.pdf", "form.pdf", "tagged.pdf", "scanned.pdf", "scanned_bw.pdf", "scanned_jpeg.pdf"):
+    scanned_color_pdf()
+    for name in ("office.pdf", "incremental.pdf", "reportlab.pdf", "encrypted.pdf", "form.pdf", "tagged.pdf", "scanned.pdf", "scanned_bw.pdf", "scanned_jpeg.pdf", "scanned_color.pdf"):
         r = PdfReader(os.path.join(OUT, name))
         print(name, len(r.pages), "pages")

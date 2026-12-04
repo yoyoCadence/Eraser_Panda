@@ -72,7 +72,7 @@ export function docContext(base: ScanContext, doc: Pick<DocState, 'name' | 'regi
 
 /** Steps of cleaning one file, shown in the progress overlay. */
 export const CLEAN_STEPS = ['移除選取的項目', '驗證：重新掃描輸出檔', '驗證：檢查原始位元組', '產生處理報告'] as const;
-export type CleanProgress = (step: number) => void;
+export type CleanProgress = (step: number, detail?: string) => void;
 
 export type Patch = (key: string, patch: Partial<DocState>) => void;
 
@@ -134,7 +134,16 @@ export async function scanBytes(
 
 export async function cleanDoc(doc: DocState, baseCtx: ScanContext, onStep: CleanProgress = () => {}, suffix = '_clean'): Promise<CleanOutput> {
   const handler = handlerFor(doc.format!)!;
-  const ctx = docContext(baseCtx, doc); // same context as the scan, so removals match what was shown
+  // same context as the scan, so removals match what was shown; long handler steps report per-item progress
+  const ctx: ScanContext = {
+    ...docContext(baseCtx, doc),
+    onProgress: async (label, done, total) => {
+      if (total > 1) {
+        onStep(0, `${label} ${done} / ${total}`);
+        await yieldToUi();
+      }
+    },
+  };
   onStep(0);
   await yieldToUi();
   const ids = new Set([...doc.selected].filter((id) => doc.result!.findings.some((f) => f.id === id && f.removable)));
@@ -143,7 +152,7 @@ export async function cleanDoc(doc: DocState, baseCtx: ScanContext, onStep: Clea
   // Verify: re-scan the output — its bytes AND its name. Everything still found must be something the user kept.
   onStep(1);
   await yieldToUi();
-  const rescan = await scanWithName(doc.format!, bytes, { ...ctx, fileName: name, verify: true });
+  const rescan = await scanWithName(doc.format!, bytes, { ...ctx, onProgress: undefined, fileName: name, verify: true });
   const kept = doc.result!.findings.length - ids.size;
   const residual = Math.max(0, rescan.findings.length - kept);
   onStep(2);

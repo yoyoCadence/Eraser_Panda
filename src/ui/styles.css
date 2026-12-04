@@ -940,6 +940,12 @@ button.link {
   font-weight: 600;
 }
 
+.busy-detail {
+  font-weight: 400;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
 .busy-bar {
   height: 6px;
   border-radius: 999px;
