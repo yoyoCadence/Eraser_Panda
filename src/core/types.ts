@@ -37,6 +37,7 @@ export type LocationKind =
   | 'bookmark'
   | 'formField'
   | 'region' //      user-drawn removal region
+  | 'stamp' //       red rubber stamp on a colour scan
   | 'other';
 
 export type Confidence = 'high' | 'medium' | 'low';
@@ -178,6 +179,8 @@ export interface ScanContext {
   regions?: Region[];
   /** Browser codecs that make scanned-image pixels erasable (JPEG, CCITT, JBIG2 …); in-engine formats work without. */
   pixels?: import('./image').PixelCodec;
+  /** Progress of long steps inside a handler (e.g. erasing many scanned pages); may return a promise to let the UI paint. */
+  onProgress?: (label: string, done: number, total: number) => void | Promise<void>;
   /**
    * Verification scan of a cleaned output: handlers may do extra (slower) checks, e.g. decode images to tell an
    * already-erased area from one that still has ink.

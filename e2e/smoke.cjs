@@ -282,6 +282,50 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
     else check(`${f}: body text untouched`, Math.abs(after.body - before.body) < 0.005, JSON.stringify({ before, after }));
   }
 
+  // ---- colour scan: a red rubber stamp printed over text is found on both pages; only the red ink is erased ----
+  /** red / dark pixel fractions in a normalised rect of page 1's canvas */
+  const inkIn = (r) =>
+    page.evaluate((r) => {
+      const c = document.querySelector('[data-testid=pdf-preview] .pdf-page[data-page="1"] canvas');
+      const d = c.getContext('2d').getImageData(Math.round(r[0] * c.width), Math.round(r[1] * c.height), Math.round(r[2] * c.width), Math.round(r[3] * c.height)).data;
+      let red = 0;
+      let dark = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i] >= 110 && d[i] - d[i + 1] >= 45 && d[i] - d[i + 2] >= 35) red++;
+        if (d[i] < 90 && d[i + 1] < 90 && d[i + 2] < 90) dark++;
+      }
+      return { red: red / (d.length / 4), dark: dark / (d.length / 4) };
+    }, r);
+  const STAMP_AREA = [560 / 1240, 370 / 1754, 330 / 1240, 210 / 1754];
+  await page.getByTestId('file-input').setInputFiles(path.join(fixtures, 'scanned_color.pdf'));
+  await page.locator('.filelist li', { hasText: 'scanned_color.pdf' }).locator('.file-btn').click();
+  await page.getByTestId('findings-panel').waitFor();
+  await page.waitForFunction(() => document.querySelector('[data-group="stamp"]')?.textContent?.includes('第 1–2 頁'), null, { timeout: 30000 });
+  check('red stamp found on both pages', (await page.locator('[data-group="stamp"] li').count()) === 1);
+  check('stamp pre-selected (same place on 2 pages)', await page.locator('[data-group="stamp"] li input[type=checkbox]').isChecked());
+  await freshCanvas();
+  const stampBefore = await inkIn(STAMP_AREA);
+  const detailSeen = page.waitForSelector('[data-testid=busy-detail]', { state: 'attached', timeout: 20000 }).then(
+    () => true,
+    () => false,
+  );
+  const colorDl = page.waitForEvent('download');
+  await page.getByTestId('clean-one').click();
+  if (await page.getByTestId('confirm-dialog').isVisible()) await page.getByTestId('confirm-ok').click();
+  await colorDl;
+  await page.getByTestId('clean-result').waitFor();
+  check('per-image progress shown while erasing scans', await detailSeen);
+  await page.getByTestId('view-clean').click();
+  await freshCanvas();
+  const stampAfter = await inkIn(STAMP_AREA);
+  check('stamp: red ink erased', stampBefore.red > 0.03 && stampAfter.red < 0.001, JSON.stringify({ stampBefore, stampAfter }));
+  // Text under the stamp vs. the same words five lines lower that were never stamped (both on the CLEANED page: the
+  // stamped original is no fair baseline — ink darkens text edges once the preview is scaled down)
+  const unstamped = await inkIn([STAMP_AREA[0], STAMP_AREA[1] + (5 * 52) / 1754, STAMP_AREA[2], STAMP_AREA[3]]);
+  // coarse guard against wiping the text (≈0); the exact ground-truth comparison is in tests/stamps.test.ts
+  check('stamp: black text under it kept', stampAfter.dark > unstamped.dark * 0.65, JSON.stringify({ stampAfter, unstamped }));
+  check('stamp: verification passes', /重新掃描殘留\s*0/.test(await page.getByTestId('clean-result').innerText()));
+
   // ---- an image pdf.js cannot decode must NEVER be written back as a blank picture ----
   const badPdf = await (async () => {
     const { PDFDocument, PDFName, PDFRawStream } = require('pdf-lib');
