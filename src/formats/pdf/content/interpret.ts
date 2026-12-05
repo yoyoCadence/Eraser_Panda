@@ -109,6 +109,8 @@ export interface FormCall {
   key: string;
   parent: Source;
   ctm: Matrix;
+  /** XObject resource name used by the `Do` */
+  name: string;
 }
 
 export interface InterpretResult {
@@ -163,7 +165,8 @@ export function placementsOf(res: InterpretResult, src: Source, memo = new Map<s
 }
 
 const callIndex = new WeakMap<InterpretResult, Map<string, FormCall[]>>();
-function callsByKey(res: InterpretResult): Map<string, FormCall[]> {
+/** Every `Do` of each form, by form key. */
+export function callsByKey(res: InterpretResult): Map<string, FormCall[]> {
   let idx = callIndex.get(res);
   if (!idx || idx.size === 0) {
     idx = new Map();
@@ -438,7 +441,7 @@ function run(doc: PDFDocument, src: Source, resources: PDFDict | undefined, ctm0
           const fm = lookupArray(doc, xo.dict.get(PDFName.of('Matrix')));
           const m: Matrix = fm && fm.size() >= 6 ? ([0, 1, 2, 3, 4, 5].map((k) => (fm.lookup(k) as PDFNumber | undefined)?.asNumber?.() ?? IDENTITY[k]!) as Matrix) : IDENTITY;
           const ctm = mul(m, gs.ctm);
-          out.formCalls.push({ key, parent: src, ctm });
+          out.formCalls.push({ key, parent: src, ctm, name });
           const uses = out.formUses.get(key);
           if (uses) {
             uses.add(src.page);

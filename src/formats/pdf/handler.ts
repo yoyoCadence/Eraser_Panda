@@ -1,6 +1,7 @@
 import { applyCandidates, unitCandidates, type Candidate } from '../../core/candidates';
 import { compileRules } from '../../core/matcher';
 import type { FormatHandler, ScanContext, ScanResult } from '../../core/types';
+import { forkScoped } from './content/fork';
 import { applyPlan, scanPageText } from './content/textScan';
 import { dropImageResources, fullyDeletedImages, scanPdfImages } from './images';
 import { scanPdfMetadata } from './metadata';
@@ -65,6 +66,7 @@ async function collect(bytes: Uint8Array, ctx: ScanContext) {
           text.replaces.set(r.p.src.key, m);
         }
       },
+      () => void forkScoped(doc, text), // after pixel erasure (copies inherit its replacements), before the rewrite
       () => applyPlan(doc, text),
       () => dropImageResources(doc, [...text.dropXObjects, ...fullyDeletedImages(text)]),
     ],

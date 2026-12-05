@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_RULES } from '../src/core/rules';
 import { pageList, pagesLabel } from '../src/core/pages';
 import type { Region, ScanContext } from '../src/core/types';
+import { placementPages, placementsOf } from '../src/formats/pdf/content/interpret';
 import { interpretAll } from '../src/formats/pdf/content/textScan';
 import { pdfHandler } from '../src/formats/pdf/handler';
 import { imageFingerprint } from '../src/formats/pdf/images';
@@ -17,7 +18,7 @@ const latin1 = (b: Uint8Array) => Array.from(b, (c) => String.fromCharCode(c)).j
  *   a shared header form (with a nested form) drawn on every page;
  * plus a horizontal rule at y = 715 crossing the page and body text in the middle.
  */
-async function makePdf(pages = 3): Promise<Uint8Array> {
+async function makePdf(pages = 3, opts: { inherit?: boolean; headerRes?: boolean } = {}): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   const c = doc.context;
   const font = c.register(c.obj({ Type: 'Font', Subtype: 'Type1', BaseFont: 'Helvetica', Encoding: 'WinAnsiEncoding' }));
@@ -28,9 +29,11 @@ async function makePdf(pages = 3): Promise<Uint8Array> {
       Type: 'XObject',
       Subtype: 'Form',
       BBox: [0, 0, 600, 800],
-      Resources: { Font: { F1: font }, XObject: { N1: nested } },
+      ...(opts.headerRes === false ? {} : { Resources: { Font: { F1: font }, XObject: { N1: nested } } }),
     }),
   );
+  const resources = () => c.obj({ Font: { F1: font }, XObject: { Im1: img, Hd: header, N1: nested } });
+  if (opts.inherit) doc.catalog.Pages().set(PDFName.of('Resources'), c.register(resources()));
   for (let p = 0; p < pages; p++) {
     const page = doc.addPage([600, 800]);
     const content = [
@@ -43,7 +46,8 @@ async function makePdf(pages = 3): Promise<Uint8Array> {
       'BT /F1 12 Tf 40 400 Td (Body text stays) Tj ET',
     ].join('\n');
     page.node.set(PDFName.of('Contents'), c.register(c.flateStream(content)));
-    page.node.set(PDFName.of('Resources'), c.obj({ Font: { F1: font }, XObject: { Im1: img, Hd: header } }));
+    if (opts.inherit) page.node.delete(PDFName.of('Resources'));
+    else page.node.set(PDFName.of('Resources'), resources());
     const stamp = c.register(c.obj({ Type: 'Annot', Subtype: 'Stamp', Name: 'Approved', Rect: [45, 735, 85, 745] }));
     page.node.set(PDFName.of('Annots'), c.obj([stamp]));
   }
@@ -56,9 +60,10 @@ async function textByPage(bytes: Uint8Array): Promise<Map<number, string>> {
   const doc = await PDFDocument.load(bytes);
   const res = interpretAll(doc);
   const out = new Map<number, string>();
-  // shared forms are interpreted once: attribute their text to every page that draws them
+  // shared forms are interpreted once: attribute their text to every page that draws them (nested forms too)
+  const memo = new Map();
   for (const r of res.runs) {
-    const pages = r.src.kind === 'form' ? [...(res.formUses.get(r.src.key) ?? [r.page])] : [r.page];
+    const pages = placementPages(placementsOf(res, r.src, memo));
     for (const p of pages) out.set(p, `${out.get(p) ?? ''} ${r.glyphs.map((g) => g.text).join('')}`);
   }
   return out;
@@ -100,22 +105,22 @@ describe('PDF removal regions', () => {
     const input = await makePdf();
     const { scan, out, rescan } = await run(input, [{ id: 'r1', rect: TOP_BAND, from: 1, to: 2 }]);
     const st = scan.regionStats!.r1!;
-    expect(st).toMatchObject({ text: 14, images: 2, paths: 2, annots: 2, partial: 0, pages: 2 });
-    expect(st.shared).toBe(2); // header form + its nested form are also drawn on page 3 → kept
+    // TOPLEFT on 2 pages + the shared header's "Confidential" and its nested form's "NESTED" (counted once)
+    expect(st).toMatchObject({ text: 7 * 2 + 12 + 6, images: 2, paths: 2, annots: 2, partial: 0, shared: 0, pages: 2 });
     expect(st.sample).toContain('TOPLEFT');
     const f = scan.findings.find((x) => x.id === 'region:r1')!;
     expect(f).toMatchObject({ kind: 'region', location: 'region', removable: true, defaultSelected: true, page: 1 });
     expect(f.where).toBe('第 1–2 頁・框選區域');
-    expect(f.note).toMatch(/共用物件/);
+    expect(f.note).not.toMatch(/共用物件/);
 
     const text = await textByPage(out);
     expect(text.get(1)).not.toContain('TOPLEFT');
     expect(text.get(2)).not.toContain('TOPLEFT');
     expect(text.get(3)).toContain('TOPLEFT');
-    for (const p of [1, 2, 3]) {
-      expect(text.get(p)).toContain('Body text stays');
-      expect(text.get(p)).toContain('Confidential'); // shared with page 3 → untouched
-    }
+    for (const p of [1, 2, 3]) expect(text.get(p)).toContain('Body text stays');
+    // the header form is drawn on every page: pages 1–2 get their own copy without it, page 3 keeps the original
+    for (const p of [1, 2]) expect(text.get(p)).not.toMatch(/Confidential|NESTED/);
+    expect(text.get(3)).toMatch(/Confidential.*NESTED|NESTED.*Confidential/);
     const after = await PDFDocument.load(out);
     const res = interpretAll(after, true);
     const boxes = (p: number) => res.paths.filter((x) => x.page === p && !x.clip && x.bbox[0] === 40 && x.bbox[2] === 90);
@@ -212,6 +217,91 @@ describe('vector path tracking', () => {
     const tracked = interpretAll(d, true).paths;
     expect(tracked).toHaveLength(1);
     expect(tracked[0]!.bbox).toEqual([10, 10, 509, 709]);
+  });
+});
+
+describe('regions over part of a shared form', () => {
+  /** decoded content of every stream in the file */
+  async function streams(bytes: Uint8Array): Promise<string[]> {
+    const doc = await PDFDocument.load(bytes);
+    const out: string[] = [];
+    for (const [, obj] of doc.context.enumerateIndirectObjects()) if (obj instanceof PDFRawStream) out.push(latin1(streamBytes(obj) ?? new Uint8Array()));
+    return out;
+  }
+  const count = (list: string[], word: string) => list.filter((t) => t.includes(word)).length;
+  const forms = async (bytes: Uint8Array) => {
+    const doc = await PDFDocument.load(bytes);
+    let n = 0;
+    for (const [, obj] of doc.context.enumerateIndirectObjects()) if (obj instanceof PDFRawStream && obj.dict.get(PDFName.of('Subtype'))?.toString() === '/Form') n++;
+    return n;
+  };
+
+  it('pages with the same edits share one version; when every page is edited the original itself is edited (nothing left behind)', async () => {
+    const input = await makePdf();
+    const { scan, out } = await run(input, [
+      { id: 'a', rect: TOP_BAND, from: 1, to: 2 },
+      { id: 'b', rect: TOP_BAND, from: 3, to: 3 },
+    ]);
+    expect(scan.regionStats!.a!.shared).toBe(0);
+    expect(scan.regionStats!.b!.shared).toBe(0);
+    const text = await textByPage(out);
+    for (const p of [1, 2, 3]) expect(text.get(p)).not.toMatch(/Confidential|NESTED|TOPLEFT/);
+    expect(await forms(out)).toBe(2); // no copies
+    const all = await streams(out);
+    expect(count(all, 'Confidential')).toBe(0);
+    expect(count(all, 'NESTED')).toBe(0);
+  });
+
+  it('different boxes on different pages: each page gets the right version, nested forms included', async () => {
+    const input = await makePdf();
+    // pages 1–2: only the header's own text; page 3: only the nested form's text
+    const conf = { x: 190 / 600, y: 5 / 800, w: 100 / 600, h: 15 / 800 };
+    const nested = { x: 290 / 600, y: 25 / 800, w: 70 / 600, h: 20 / 800 };
+    const { scan, out, rescan } = await run(input, [
+      { id: 'a', rect: conf, from: 1, to: 2 },
+      { id: 'b', rect: nested, from: 3, to: 3 },
+    ]);
+    expect(scan.regionStats!.a).toMatchObject({ text: 12, shared: 0 });
+    expect(scan.regionStats!.b).toMatchObject({ text: 6, shared: 0 });
+    const text = await textByPage(out);
+    for (const p of [1, 2]) {
+      expect(text.get(p)).not.toContain('Confidential');
+      expect(text.get(p)).toContain('NESTED');
+      expect(text.get(p)).toContain('TOPLEFT');
+    }
+    expect(text.get(3)).toContain('Confidential');
+    expect(text.get(3)).not.toContain('NESTED');
+    // header: edited original (pages 1–2) + copy (page 3); nested: original (pages 1–2) + edited copy (page 3)
+    expect(await forms(out)).toBe(4);
+    const all = await streams(out);
+    expect(count(all, 'Confidential')).toBe(1);
+    expect(count(all, 'NESTED')).toBe(1);
+    expect(rescan.findings.some((x) => x.kind === 'region')).toBe(false);
+  });
+
+  it('page resources inherited from the page tree: the edited pages get their own', async () => {
+    const input = await makePdf(3, { inherit: true });
+    const { out } = await run(input, [{ id: 'r', rect: TOP_BAND, from: 1, to: 2 }]);
+    const text = await textByPage(out);
+    for (const p of [1, 2]) expect(text.get(p)).not.toMatch(/Confidential|NESTED|TOPLEFT/);
+    expect(text.get(3)).toMatch(/Confidential/);
+    expect(text.get(3)).toMatch(/NESTED/);
+    const doc = await PDFDocument.load(out);
+    expect(doc.getPage(0).node.get(PDFName.of('Resources'))).toBeDefined();
+    expect(doc.getPage(2).node.get(PDFName.of('Resources'))).toBeUndefined(); // untouched page still inherits
+  });
+
+  it('a form drawn by a form without its own resources is not copied: kept and reported', async () => {
+    const input = await makePdf(3, { headerRes: false });
+    const { scan, out } = await run(input, [{ id: 'r', rect: TOP_BAND, from: 1, to: 2 }]);
+    expect(scan.regionStats!.r!.shared).toBe(1);
+    expect(scan.findings.find((f) => f.id === 'region:r')!.note).toMatch(/共用物件/);
+    const text = await textByPage(out);
+    for (const p of [1, 2]) {
+      expect(text.get(p)).not.toContain('Confidential'); // the header itself can be copied
+      expect(text.get(p)).toContain('NESTED');
+    }
+    expect(text.get(3)).toContain('Confidential');
   });
 });
 
