@@ -4,7 +4,9 @@ import type { Region, RegionStats } from '../../core/types';
 import { apply, placementsOf, type ImagePlacement, type Placement, type TextRun } from './content/interpret';
 import type { PixelJob, Poly } from './pixels';
 import { touchesPixels } from './pixels';
-import { addRemoval, type PdfTextScan } from './content/textScan';
+import { addRemoval, scopedFor, type PdfTextScan } from './content/textScan';
+import { forkable } from './content/fork';
+import type { Source } from './content/interpret';
 import { denormRect, lookupArray, lookupDict, nameOf } from './pdfdoc';
 import { removeAnnot } from './structure';
 
@@ -18,8 +20,9 @@ import { removeAnnot } from './structure';
  *                      (image formats that cannot be decoded: removed when mostly inside, else left and reported)
  *   - vector graphics: (almost) entirely inside                          → removed; clipping paths never are
  *   - annotations:     at least half inside (stamps, comments, …)        → removed; form fields / links are not
- * Content of a shared Form XObject is only removed when EVERY place the form is drawn falls inside the region —
- * otherwise removing it would also erase it from pages / positions the user did not select ("shared").
+ * Content of a shared Form XObject (a header drawn on every page) is removed from the pages of the range only: those
+ * pages get their own copy of the form (`content/fork.ts`). It is kept ("shared") where one page draws it both inside
+ * and outside the box, or where the form cannot be copied.
  */
 
 type Box = [number, number, number, number];
@@ -52,11 +55,39 @@ const contains = (b: Box, [x, y]: [number, number]) => x >= b[0] && x <= b[2] &&
 
 type Verdict = 'all' | 'some' | 'none';
 
-/** Is the object inside the region at EVERY placement of its source? */
-function verdict(placements: readonly Placement[], test: (pl: Placement & { t: NonNullable<Placement['t']> }) => boolean): Verdict {
+interface Spread {
+  /** inside at every placement of its source / at some / at none */
+  verdict: Verdict;
+  /** pages where every placement is inside */
+  pages: number[];
+  /** a page that draws it both inside and outside the box */
+  mixed: boolean;
+}
+
+/** Is the object inside the region at its placements — all of them, and page by page? */
+function spread(placements: readonly Placement[], test: (pl: Placement & { t: NonNullable<Placement['t']> }) => boolean): Spread {
+  return spreadOf(placements, placements.map((pl) => !!pl.t && test(pl as Placement & { t: NonNullable<Placement['t']> })));
+}
+
+function spreadOf(placements: readonly Placement[], ok: readonly boolean[]): Spread {
+  const per = new Map<number, [number, number]>(); // page → [inside, total]
   let inside = 0;
-  for (const pl of placements) if (pl.t && test(pl as Placement & { t: NonNullable<Placement['t']> })) inside++;
-  return inside === 0 ? 'none' : inside === placements.length ? 'all' : 'some';
+  placements.forEach((pl, i) => {
+    const c = per.get(pl.page) ?? [0, 0];
+    if (ok[i]) {
+      inside++;
+      c[0]++;
+    }
+    c[1]++;
+    per.set(pl.page, c);
+  });
+  const pages: number[] = [];
+  let mixed = false;
+  for (const [p, [i, t]] of per) {
+    if (i && i === t) pages.push(p);
+    else if (i) mixed = true;
+  }
+  return { verdict: inside === 0 ? 'none' : inside === placements.length ? 'all' : 'some', pages, mixed };
 }
 
 export function rangeLabel(r: Pick<Region, 'from' | 'to'>): string {
@@ -73,7 +104,7 @@ export function regionSummary(s: RegionStats): string {
 export function regionWarnings(s: RegionStats): string[] {
   const out: string[] = [];
   if (s.partial) out.push(`${s.partial} 張圖片只有一部分在框內，圖片無法局部刪除，未移除（例如掃描頁面）`);
-  if (s.shared) out.push(`${s.shared} 個跨頁共用物件也出現在範圍外的頁面或位置，為避免誤刪而保留；把頁面範圍擴大到涵蓋所有使用頁面即可移除`);
+  if (s.shared) out.push(`${s.shared} 個共用物件在同一頁上框內、框外都有出現（或無法單獨複製），為避免誤刪而保留`);
   return out;
 }
 
@@ -98,6 +129,12 @@ export async function scanRegions(doc: PDFDocument, scan: PdfTextScan, regions: 
   const pageCount = doc.getPageCount();
   const memo = new Map<string, Placement[]>();
   const res = scan.result;
+  const forkOk = new Map<string, boolean>();
+  const canFork = (src: Source) => {
+    let ok = forkOk.get(src.key);
+    if (ok === undefined) forkOk.set(src.key, (ok = forkable(doc, res, src)));
+    return ok;
+  };
 
   for (const region of regions) {
     const from = Math.max(1, Math.min(region.from, region.to));
@@ -107,8 +144,15 @@ export async function scanRegions(doc: PDFDocument, scan: PdfTextScan, regions: 
     const st: RegionStats = { text: 0, images: 0, paths: 0, annots: 0, partial: 0, shared: 0, erased: 0, pages: boxes.size, sample: '' };
     const jobs: PixelJob[] = [];
     const shared = new Set<string>();
-    const glyphs: Array<{ run: TextRun; glyph: number }> = [];
-    const deletes: Array<{ key: string; instr: number }> = [];
+    const glyphs: Array<{ run: TextRun; glyph: number; page?: number }> = [];
+    const deletes: Array<{ key: string; instr: number; page?: number }> = [];
+    /** inside on some pages of a shared form: removed from those pages' copy; else kept and counted as shared */
+    const scoped = (src: Source, sp: Spread, add: (page: number) => void): boolean => {
+      const ok = sp.pages.length > 0 && canFork(src);
+      if (ok) sp.pages.forEach(add);
+      if (sp.mixed || !ok) shared.add(src.key);
+      return ok;
+    };
     const annots: Array<{ list: PDFArray; ref: PDFObject; dict: PDFDict }> = [];
     const sampleText = new Map<TextRun, string>();
 
@@ -120,15 +164,15 @@ export async function scanRegions(doc: PDFDocument, scan: PdfTextScan, regions: 
         run.quads.forEach((q, gi) => {
           const cx = (q[0]![0] + q[1]![0] + q[2]![0] + q[3]![0]) / 4;
           const cy = (q[0]![1] + q[1]![1] + q[2]![1] + q[3]![1]) / 4;
-          const v = verdict(pls, (pl) => {
+          const sp = spread(pls, (pl) => {
             const b = boxes.get(pl.page);
             return !!b && contains(b, apply(pl.t, cx, cy));
           });
-          if (v === 'all') {
-            glyphs.push({ run, glyph: gi });
+          if (sp.verdict === 'all' || (sp.verdict === 'some' && scoped(run.src, sp, (page) => glyphs.push({ run, glyph: gi, page })))) {
+            if (sp.verdict === 'all') glyphs.push({ run, glyph: gi });
             st.text++;
             if (sampleText.size < 40) sampleText.set(run, (sampleText.get(run) ?? '') + run.glyphs[gi]!.text);
-          } else if (v === 'some') shared.add(run.src.key);
+          }
         });
       }
       // images
@@ -146,7 +190,10 @@ export async function scanRegions(doc: PDFDocument, scan: PdfTextScan, regions: 
         if (at.every((a) => a.whole)) {
           deletes.push({ key: im.src.key, instr: im.instr });
           st.images++;
-        } else if (at.some((a) => a.whole)) shared.add(im.src.key);
+        } else if (at.some((a) => a.whole)) {
+          const sp = spreadOf(pls, at.map((a) => a.whole));
+          if (scoped(im.src, sp, (page) => deletes.push({ key: im.src.key, instr: im.instr, page }))) st.images++;
+        }
         else if (at.some((a) => a.share > 0.0005)) {
           const b = at[0]!.b;
           const polys = b ? [boxPoly(b)] : [];
@@ -173,14 +220,14 @@ export async function scanRegions(doc: PDFDocument, scan: PdfTextScan, regions: 
           [path.bbox[2], path.bbox[3]],
           [path.bbox[0], path.bbox[3]],
         ];
-        const v = verdict(pls, (pl) => {
+        const sp = spread(pls, (pl) => {
           const b = boxes.get(pl.page);
           return !!b && shareInside(bboxOf(corners.map(([x, y]) => apply(pl.t, x, y))), b) >= PATH_SHARE;
         });
-        if (v === 'all') {
+        if (sp.verdict === 'all') {
           for (const instr of path.instrs) deletes.push({ key: path.src.key, instr });
           st.paths++;
-        } else if (v === 'some') shared.add(path.src.key);
+        } else if (sp.verdict === 'some' && scoped(path.src, sp, (page) => path.instrs.forEach((instr) => deletes.push({ key: path.src.key, instr, page })))) st.paths++;
       }
       // annotations (page-level objects: no sharing)
       for (const [p, b] of boxes) {
@@ -224,11 +271,12 @@ export async function scanRegions(doc: PDFDocument, scan: PdfTextScan, regions: 
         note: [regionSummary(st), ...regionWarnings(st)].join('；'),
       },
       remove: () => {
-        for (const g of glyphs) addRemoval(scan.plan, g.run, g.glyph);
+        for (const g of glyphs) addRemoval(g.page ? scopedFor(scan, g.page).plan : scan.plan, g.run, g.glyph);
         for (const d of deletes) {
-          const set = scan.deletes.get(d.key) ?? new Set<number>();
+          const into = d.page ? scopedFor(scan, d.page).deletes : scan.deletes;
+          const set = into.get(d.key) ?? new Set<number>();
           set.add(d.instr);
-          scan.deletes.set(d.key, set);
+          into.set(d.key, set);
         }
         for (const a of annots) removeAnnot(doc, a.list, a.ref, a.dict);
         scan.pixelJobs.push(...jobs);

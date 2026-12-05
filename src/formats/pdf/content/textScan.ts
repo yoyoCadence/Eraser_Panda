@@ -35,7 +35,23 @@ export interface PdfTextScan {
   pixelJobs: PixelJob[];
   /** image placements redrawn from an erased copy: source key → instruction index → new XObject name */
   replaces: Map<string, Map<number, string>>;
+  /**
+   * Edits of shared Form XObjects that apply on some pages only (a region over pages 3–10 of a header drawn on every
+   * page): page → edits. Applied to a copy of the form made for those pages (`content/fork.ts`).
+   */
+  scoped: Map<number, ScopedEdits>;
   undecodable: number;
+}
+
+export interface ScopedEdits {
+  plan: RemovalPlan;
+  deletes: Map<string, Set<number>>;
+}
+
+export function scopedFor(scan: PdfTextScan, page: number): ScopedEdits {
+  let e = scan.scoped.get(page);
+  if (!e) scan.scoped.set(page, (e = { plan: new Map(), deletes: new Map() }));
+  return e;
 }
 
 export function interpretAll(doc: PDFDocument, trackPaths = false): InterpretResult {
@@ -246,7 +262,7 @@ export function scanPageText(doc: PDFDocument, compiled: CompiledRules, trackPat
       pixelJobs.push(...jobs);
     };
   }
-  return { result, units, candidates, plan, deletes: new Map(), dropXObjects: [], pixelJobs, replaces: new Map(), undecodable };
+  return { result, units, candidates, plan, deletes: new Map(), dropXObjects: [], pixelJobs, replaces: new Map(), scoped: new Map(), undecodable };
 }
 
 type Box4 = [number, number, number, number];
