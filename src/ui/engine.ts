@@ -42,6 +42,24 @@ export interface DocState {
   ocr?: import('../ocr/types').OcrPages;
   /** a background re-scan is running (regions changed) — the panel stays usable */
   rescanning?: boolean;
+  /** what a long scan is doing right now ("尋找彩色印章 12 / 300") */
+  progress?: string;
+}
+
+/**
+ * Turn a handler's per-item progress into text, at most a few times a second (each update waits for a frame, so
+ * reporting every item of a 300-page scan would itself cost seconds). The first and the last update always show.
+ */
+export function progressText(show: (text: string) => void, minGap = 150): NonNullable<ScanContext['onProgress']> {
+  let last = -Infinity;
+  return async (label, done, total) => {
+    if (total <= 1) return;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (done > 0 && done < total && now - last < minGap) return;
+    last = now;
+    show(`${label} ${done} / ${total}`);
+    await yieldToUi();
+  };
 }
 
 /**
@@ -125,12 +143,13 @@ export async function scanBytes(
 ): Promise<void> {
   try {
     await yieldToUi();
-    const result = await scanWithName(format, bytes, ctx);
+    const onProgress = progressText((text) => isCurrent() && patch(key, { progress: text }));
+    const result = await scanWithName(format, bytes, { ...ctx, onProgress });
     if (!isCurrent()) return;
     const prev = typeof previous === 'function' ? previous() : previous;
-    patch(key, { status: 'ready', rescanning: false, result, selected: initialSelection(result, prev), output: undefined, error: undefined });
+    patch(key, { status: 'ready', rescanning: false, progress: undefined, result, selected: initialSelection(result, prev), output: undefined, error: undefined });
   } catch (e) {
-    if (isCurrent()) patch(key, { status: 'error', rescanning: false, error: errorMessage(e) });
+    if (isCurrent()) patch(key, { status: 'error', rescanning: false, progress: undefined, error: errorMessage(e) });
   }
 }
 
@@ -139,12 +158,7 @@ export async function cleanDoc(doc: DocState, baseCtx: ScanContext, onStep: Clea
   // same context as the scan, so removals match what was shown; long handler steps report per-item progress
   const ctx: ScanContext = {
     ...docContext(baseCtx, doc),
-    onProgress: async (label, done, total) => {
-      if (total > 1) {
-        onStep(0, `${label} ${done} / ${total}`);
-        await yieldToUi();
-      }
-    },
+    onProgress: progressText((text) => onStep(0, text)),
   };
   onStep(0);
   await yieldToUi();
@@ -154,7 +168,7 @@ export async function cleanDoc(doc: DocState, baseCtx: ScanContext, onStep: Clea
   // Verify: re-scan the output — its bytes AND its name. Everything still found must be something the user kept.
   onStep(1);
   await yieldToUi();
-  const rescan = await scanWithName(doc.format!, bytes, { ...ctx, onProgress: undefined, fileName: name, verify: true });
+  const rescan = await scanWithName(doc.format!, bytes, { ...ctx, onProgress: progressText((text) => onStep(1, text)), fileName: name, verify: true });
   const kept = doc.result!.findings.length - ids.size;
   const residual = Math.max(0, rescan.findings.length - kept);
   onStep(2);

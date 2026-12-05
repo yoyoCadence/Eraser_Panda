@@ -322,6 +322,11 @@ export function App() {
               <section class="panel loading">
                 <div class="spinner" aria-hidden="true" />
                 <p>{STATUS_LABEL[active.status]}</p>
+                {active.progress && (
+                  <p class="muted" data-testid="scan-progress">
+                    {active.progress}
+                  </p>
+                )}
               </section>
             ) : (
               <FindingsPanel

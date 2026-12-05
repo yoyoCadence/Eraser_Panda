@@ -20,7 +20,7 @@ interface Use {
 }
 
 /** Where a part sits in the document, for logo scoring. */
-function partRole(pkg: OoxmlPackage, format: Format, part: string, slideNo: Map<string, number>): { location: LocationKind; where: string; page?: number; strong: boolean } | null {
+export function partRole(pkg: OoxmlPackage, format: Format, part: string, slideNo: Map<string, number>): { location: LocationKind; where: string; page?: number; strong: boolean } | null {
   const ct = pkg.contentType(part) ?? '';
   if (format === 'docx') {
     if (ct.endsWith('wordprocessingml.header+xml')) return { location: 'header', where: `頁首 ${partNumber(part) ?? ''}`.trim(), strong: true };
@@ -41,7 +41,7 @@ function partRole(pkg: OoxmlPackage, format: Format, part: string, slideNo: Map<
   return null;
 }
 
-function slideNumbers(pkg: OoxmlPackage): Map<string, number> {
+export function slideNumbers(pkg: OoxmlPackage): Map<string, number> {
   const m = new Map<string, number>();
   const pres = pkg.rels('').find((r) => /\/officeDocument$/.test(r.type))?.target;
   const doc = pres ? pkg.xml(pres) : undefined;

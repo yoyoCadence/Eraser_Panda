@@ -244,6 +244,17 @@ describe('red stamps on colour scans', () => {
     expect(stampStats.decodes - start).toBeGreaterThan(3); // the output is decoded again
   });
 
+  it('reports progress per decoded image while scanning, and none when the detection is cached', async () => {
+    const input = await scanPdf();
+    const seen: string[] = [];
+    const onProgress = (label: string, done: number, total: number) => void seen.push(`${label} ${done}/${total}`);
+    await pdfHandler.scan(input, { ...ctx, onProgress });
+    expect(seen).toEqual(['尋找彩色印章 0/3', '尋找彩色印章 1/3', '尋找彩色印章 2/3', '尋找彩色印章 3/3']);
+    seen.length = 0;
+    await pdfHandler.scan(input, { ...ctx, onProgress });
+    expect(seen).toEqual([]);
+  });
+
   it('grey scans have no colour to go by: nothing is reported', async () => {
     const { findings } = await pdfHandler.scan(await scanPdf(2, true), ctx);
     expect(findings.some((f) => f.location === 'stamp')).toBe(false);
