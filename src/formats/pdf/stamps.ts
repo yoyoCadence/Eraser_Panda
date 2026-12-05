@@ -154,14 +154,27 @@ export const stampStats = { decodes: 0 };
  * change) reuse the detection instead of decoding every page image again; a cleaned output is another file and is
  * checked afresh.
  */
-export async function scanStamps(doc: PDFDocument, res: InterpretResult, jobs: PixelJob[], codec?: PixelCodec, cacheKey?: Uint8Array): Promise<Candidate[]> {
+export async function scanStamps(
+  doc: PDFDocument,
+  res: InterpretResult,
+  jobs: PixelJob[],
+  codec?: PixelCodec,
+  cacheKey?: Uint8Array,
+  /** per decoded image (cached images are not counted): a 300-page colour scan takes a while */
+  onProgress?: (done: number, total: number) => void | Promise<void>,
+): Promise<Candidate[]> {
   const found: Found[] = [];
   const memo = cacheKey ? (cache.get(cacheKey) ?? new Map<string, Cached[]>()) : new Map<string, Cached[]>();
   if (cacheKey) cache.set(cacheKey, memo);
-  for (const p of scanImages(doc, res, codec)) {
-    const key = `${codec ? 'codec' : 'engine'}:${p.src.key}#${p.instr}`; // what can be decoded depends on the codec
+  const keyOf = (p: ImagePlacement) => `${codec ? 'codec' : 'engine'}:${p.src.key}#${p.instr}`; // what can be decoded depends on the codec
+  const images = scanImages(doc, res, codec);
+  const total = new Set(images.map(keyOf).filter((k) => !memo.has(k))).size;
+  let done = 0;
+  for (const p of images) {
+    const key = keyOf(p);
     let stamps = memo.get(key);
     if (!stamps) {
+      await onProgress?.(done++, total);
       stamps = [];
       const s = doc.context.lookup(p.ref!);
       const loaded = s instanceof PDFRawStream ? (stampStats.decodes++, await loadPixels(doc, s, codec)) : null;
@@ -187,6 +200,7 @@ export async function scanStamps(doc: PDFDocument, res: InterpretResult, jobs: P
         }
       }
       memo.set(key, stamps);
+      if (done === total) await onProgress?.(done, total);
     }
     const m = matrixOf(p);
     for (const st of stamps) {

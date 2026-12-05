@@ -312,6 +312,70 @@ describe('names', () => {
   });
 });
 
+describe('Purview content markings (MSIPCM shapes)', () => {
+  // company-defined marking text: no default keyword in it, so only the shape name tells what it is
+  const TEXT = 'Handled per ACME policy 7.2';
+  const descr = (placement: string) => `{&quot;HashCode&quot;:-1267603503,&quot;Placement&quot;:&quot;${placement}&quot;,&quot;Top&quot;:0.0,&quot;Left&quot;:0.0,&quot;SlideWidth&quot;:595,&quot;SlideHeight&quot;:842}`;
+
+  it('Word: the header text box (with its VML fallback) is one finding and is removed whole', async () => {
+    const p = parts(load('sample.docx'));
+    const marking =
+      '<w:p><w:r><w:rPr><w:noProof/></w:rPr><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing>' +
+      '<wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="0" allowOverlap="1">' +
+      '<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>190500</wp:posOffset></wp:positionV>' +
+      `<wp:extent cx="7560310" cy="273050"/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapNone/><wp:docPr id="7" name="MSIPCM3b1f8d1c7e0a4c2fb5d4e0a1c2b3d4e5" descr="${descr('Header')}"/>` +
+      '<wp:cNvGraphicFramePr/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">' +
+      `<wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr/><wps:txbx><w:txbxContent><w:p><w:r><w:t>${TEXT}</w:t></w:r></w:p></w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp>` +
+      '</a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice><mc:Fallback><w:pict>' +
+      `<v:shape id="MSIPCM3b1f" o:spid="_x0000_s1025" type="#_x0000_t202" style="position:absolute"><v:textbox><w:txbxContent><w:p><w:r><w:t>${TEXT}</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape>` +
+      '</w:pict></mc:Fallback></mc:AlternateContent></w:r><w:r><w:t xml:space="preserve"> kept</w:t></w:r></w:p>';
+    p['word/header1.xml'] = strToU8(strFromU8(p['word/header1.xml']!).replace('</w:hdr>', `${marking}</w:hdr>`));
+    const input = zipSync(p);
+    const scan = await docxHandler.scan(input, ctx);
+    const marks = scan.findings.filter((f) => f.id.includes('#msipcm'));
+    expect(marks).toHaveLength(1);
+    expect(marks[0]).toMatchObject({ kind: 'watermark', location: 'header', matchText: TEXT, removable: true, defaultSelected: true, confidence: 'high' });
+    expect(marks[0]!.where).toBe('頁首 1・Purview 內容標記（頁首）');
+    const out = await docxHandler.apply(input, ctx, new Set([marks[0]!.id]));
+    const h = part(out, 'word/header1.xml')!;
+    expect(h).not.toMatch(/MSIPCM|ACME policy/);
+    expect(h).toContain(' kept</w:t>'); // the other run of the paragraph stays
+    expect(h).toMatch(/name="Picture 1"/); // other shapes are untouched
+    expect((await docxHandler.scan(out, ctx)).findings.some((f) => f.id.includes('#msipcm'))).toBe(false);
+    assertOpens(out, 'docx');
+  });
+
+  it('PowerPoint: the same marking on several slides is one finding; every copy is removed', async () => {
+    const p = parts(load('sample.pptx'));
+    const shape = `<p:sp><p:nvSpPr><p:cNvPr id="99" name="MSIPCMContentMarking" descr="${descr('Footer')}"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>${TEXT}</a:t></a:r></a:p></p:txBody></p:sp>`;
+    for (const n of [1, 2]) p[`ppt/slides/slide${n}.xml`] = strToU8(strFromU8(p[`ppt/slides/slide${n}.xml`]!).replace('</p:spTree>', `${shape}</p:spTree>`));
+    const input = zipSync(p);
+    const scan = await pptxHandler.scan(input, ctx);
+    const marks = scan.findings.filter((f) => f.id.includes('#msipcm'));
+    expect(marks).toHaveLength(1);
+    expect(marks[0]).toMatchObject({ location: 'footer', matchText: TEXT, page: 1 });
+    expect(marks[0]!.where).toBe('第 1–2 張投影片・Purview 內容標記（頁尾）');
+    expect(marks[0]!.note).toMatch(/共 2 處/);
+    const out = await pptxHandler.apply(input, ctx, new Set([marks[0]!.id]));
+    for (const n of [1, 2]) {
+      const xml = part(out, `ppt/slides/slide${n}.xml`)!;
+      expect(xml).not.toMatch(/MSIPCM|ACME policy/);
+      expect(xml).toMatch(/name="Title 1"/);
+    }
+    assertOpens(out, 'pptx');
+  });
+
+  it('ordinary shapes are not markings', async () => {
+    for (const [name, h] of [
+      ['sample.docx', docxHandler],
+      ['sample.pptx', pptxHandler],
+      ['sample.xlsx', xlsxHandler],
+    ] as const) {
+      expect((await h.scan(load(name), ctx)).findings.some((f) => f.id.includes('#msipcm'))).toBe(false);
+    }
+  });
+});
+
 describe('logos', () => {
   const media = (bytes: Uint8Array) => Object.keys(parts(bytes)).filter((k) => /\/media\//.test(k)).sort();
 

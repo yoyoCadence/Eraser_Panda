@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_RULES } from '../src/core/rules';
 import type { Finding, ScanResult } from '../src/core/types';
 import { textHandler } from '../src/formats/text/handler';
-import { initialSelection, scanBytes, type DocState } from '../src/ui/engine';
+import { initialSelection, progressText, scanBytes, type DocState } from '../src/ui/engine';
 
 const f = (id: string, extra: Partial<Finding> = {}): Finding => ({
   id,
@@ -46,5 +46,23 @@ describe('background re-scan', () => {
     await done;
     expect(patched.selected?.has(kept)).toBe(false);
     expect(patched.selected?.size).toBe(1);
+  });
+});
+
+describe('progress text', () => {
+  it('shows the first and last update always, and at most one in between per interval', async () => {
+    const shown: string[] = [];
+    const report = progressText((t) => void shown.push(t), 60_000);
+    for (let i = 0; i <= 300; i++) await report('尋找彩色印章', i, 300);
+    expect(shown).toEqual(['尋找彩色印章 0 / 300', '尋找彩色印章 300 / 300']);
+  });
+
+  it('says nothing for a single item, and everything when the interval is zero', async () => {
+    const shown: string[] = [];
+    await progressText((t) => void shown.push(t))('x', 0, 1);
+    expect(shown).toEqual([]);
+    const all = progressText((t) => void shown.push(t), 0);
+    for (let i = 0; i <= 3; i++) await all('清除掃描影像', i, 3);
+    expect(shown).toEqual(['清除掃描影像 0 / 3', '清除掃描影像 1 / 3', '清除掃描影像 2 / 3', '清除掃描影像 3 / 3']);
   });
 });

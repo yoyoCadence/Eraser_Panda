@@ -22,7 +22,7 @@ async function collect(bytes: Uint8Array, ctx: ScanContext) {
   const canErase = (p: import('./content/interpret').ImagePlacement) => erasable(doc, p, ctx.pixels);
   const text = scanPageText(doc, compiled, !!ctx.regions?.length, canErase);
   const images = await scanPdfImages(doc, text, ctx);
-  const stamps = await scanStamps(doc, text.result, text.pixelJobs, ctx.pixels, bytes);
+  const stamps = await scanStamps(doc, text.result, text.pixelJobs, ctx.pixels, bytes, (done, total) => ctx.onProgress?.('尋找彩色印章', done, total));
   const ocr = ctx.ocr
     ? await ocrFindings(doc, text.result, ctx.ocr, compiled, text.pixelJobs, {
         erasable: canErase,

@@ -286,9 +286,17 @@ interface FormatHandler {
 - 圖片的清除（全部放置位置都刪除才移除圖片資料）把複本也算進去，不會把複本還在畫的圖片刪掉
 - 測試：178 → 182 單元測試（`regions.test.ts`：第 1–2 頁的頁首移除、第 3 頁保留；兩組相同編輯 → 不做複本、原本被編輯、檔案中完全沒有標籤字；不同框在不同頁 → 各頁拿到正確版本、巢狀表單也對、每個字在檔案中只剩應有的一份；頁面樹繼承資源；上層表單沒有資源 → 保留並提示）；另以 pdf.js 讀回輸出逐頁文字確認（第 1–2 頁：`TOPLEFT NESTED`，第 3 頁：`TOPLEFT Confidential`）
 
+### v1.8.0 Purview 內容標記圖形、掃描進度
+使用者授權持續循環開發。
+- ➕ **Purview 內容標記**（`ooxml/markings.ts`）：敏感度標籤在 Word / PowerPoint 加上的頁首、頁尾、浮水印文字，是 Office 插入的**獨立文字方塊**：Word 命名 `MSIPCM<guid>`，PowerPoint 命名 `MSIPCMContentMarking`，描述是 JSON（`{"HashCode":…,"Placement":"Header",…}`）。標記文字由各公司自訂（例如「Sensitivity: Highly Restricted – ACME internal」），字庫只會切掉其中幾個字、留下其餘片段 → 改以圖形名稱 / 描述判斷，整個文字方塊（含相容性 VML 備份）是一項發現、整個移除。同一標記在多張投影片 / 多個頁首 → 合併為一項。同一個 run 還有其他文字時只移除圖形
+- ⚠️ 命名規則依 Office 內建標籤的已知行為實作，**尚未以使用者公司的真實貼標檔案驗證**；名稱對不上時不會誤判（只是沒有這項發現，字眼規則照常運作）
+- ➕ **掃描進度**：首次掃描彩色掃描檔時，每張頁面影像都要解碼找印章；載入畫面顯示「尋找彩色印章 12 / 300」。清除後的驗證掃描也顯示同樣的進度（輸出是新檔案，要重新解碼）。進度更新每秒最多約 7 次（每次更新要等一個畫面，逐張更新本身就會花掉幾秒）；第一次與最後一次一定顯示
+- 實測（Chromium，40 頁彩色 JPEG 掃描）：首次掃描 2.5 秒（每頁約 60ms），進度文字更新 12 次；同一檔案改框選後重新掃描不再解碼（v1.6 快取）
+- 測試：182 → 188 單元測試（`ooxml.test.ts`：Word 頁首標記含 VML 備份整個移除、同段其他文字保留、其他圖形不動、清除後檔案可由 python-docx 開啟；PowerPoint 兩張投影片的同一標記合併為一項並全部移除；一般圖形不誤判；`stamps.test.ts`：首次掃描逐張回報、快取後不回報；`selection.test.ts`：進度節流）
+
 ## 4. 後續可做（Backlog，依價值排序）
 1. 以使用者真實文件回饋調整預設字庫與 Logo 啟發式（誤判 / 漏判案例 → 加入 fixtures）
-2. Excel 工作表層級 customPr（二進位）、MIP 內容標記圖形（MSIPCMContentMarking）整個圖形移除
+2. Excel 工作表層級 customPr（二進位）；~~MIP 內容標記圖形整個移除~~（v1.8 完成，待真實檔案確認命名）
 3. EMF / WMF 解析以支援向量 Logo 雜湊比對
 4. PDF 表單欄位值（AcroForm `/V`）、Tagged PDF 結構樹中的 `/Alt` `/ActualText`
 5. ODF（.odt / .ods / .odp）

@@ -5,6 +5,7 @@ import type { FormatHandler, FormatId, PreviewBlock, ScanContext, ScanResult } f
 import { collectDocx } from './docx';
 import { collectChart, collectDmlParagraphs } from './drawingml';
 import { scanOoxmlImages } from './images';
+import { scanContentMarkings } from './markings';
 import { scanAuthors, scanMetadata } from './metadata';
 import { OoxmlPackage } from './package';
 import { collectPptx } from './pptx';
@@ -56,6 +57,7 @@ async function collect(pkg: OoxmlPackage, format: OoxmlFormat, compiled: Compile
     ...unitCandidates(units, compiled, prefix),
     ...prefixed(extra, prefix),
     ...(await scanOoxmlImages(pkg, format, ctx, prefix)),
+    ...scanContentMarkings(pkg, format, prefix),
     ...prefixed(meta.candidates, prefix),
     ...prefixed(scanAuthors(pkg), prefix),
   ];
