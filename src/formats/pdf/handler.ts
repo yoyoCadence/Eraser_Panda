@@ -7,7 +7,7 @@ import { scanPdfMetadata } from './metadata';
 import { loadPdf, normRect, savePdf } from './pdfdoc';
 import { erasable, inkInside, runPixelJobs } from './pixels';
 import { scanRegions } from './regions';
-import { scanRedStamps } from './stamps';
+import { scanStamps } from './stamps';
 import { ocrCandidatesPages, ocrFindings } from './ocrScan';
 import { scanAnnotations, scanAttachments, scanFormFields, scanOutlines, scanStructTree } from './structure';
 
@@ -21,7 +21,7 @@ async function collect(bytes: Uint8Array, ctx: ScanContext) {
   const canErase = (p: import('./content/interpret').ImagePlacement) => erasable(doc, p, ctx.pixels);
   const text = scanPageText(doc, compiled, !!ctx.regions?.length, canErase);
   const images = await scanPdfImages(doc, text, ctx);
-  const stamps = await scanRedStamps(doc, text.result, text.pixelJobs, ctx.pixels);
+  const stamps = await scanStamps(doc, text.result, text.pixelJobs, ctx.pixels, bytes);
   const ocr = ctx.ocr
     ? await ocrFindings(doc, text.result, ctx.ocr, compiled, text.pixelJobs, {
         erasable: canErase,

@@ -4,7 +4,8 @@ import { DEFAULT_RULES } from '../src/core/rules';
 import { interpretAll } from '../src/formats/pdf/content/textScan';
 import { pdfHandler } from '../src/formats/pdf/handler';
 import { decodePdfImage } from '../src/formats/pdf/images';
-import { redLeft } from '../src/formats/pdf/pixels';
+import { inkLeft, redLeft } from '../src/formats/pdf/pixels';
+import { stampStats } from '../src/formats/pdf/stamps';
 
 const ctx = { rules: [...DEFAULT_RULES] };
 const W = 300;
@@ -14,7 +15,7 @@ const RED = [200, 30, 40];
 
 /** Colour scans: paper, rows of black "text", a red stamp printed over the text at the same place on every page;
  *  page 2 also carries a one-off red mark lower down. Black text is drawn last, i.e. over the red, as with real ink. */
-function scanPixels(page: number, gray = false): Uint8Array {
+function scanPixels(page: number, gray = false, ink: number[] = RED): Uint8Array {
   const rgb = new Uint8Array(W * H * 3);
   const set = (x: number, y: number, c: number[]) => rgb.set(c, (y * W + x) * 3);
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) set(x, y, PAPER);
@@ -23,7 +24,7 @@ function scanPixels(page: number, gray = false): Uint8Array {
       for (let x = x0; x < x0 + w; x++) {
         const edge = x < x0 + 3 || x >= x0 + w - 3 || y < y0 + 3 || y >= y0 + h - 3;
         const glyph = (x - x0) % 9 < 4 && y > y0 + 8 && y < y0 + h - 8; // stamp "letters"
-        if (edge || glyph) set(x, y, RED);
+        if (edge || glyph) set(x, y, ink);
       }
   };
   red(180, 40, 90, 40); // the stamp, top right
@@ -35,11 +36,11 @@ function scanPixels(page: number, gray = false): Uint8Array {
   return g;
 }
 
-async function scanPdf(pages = 3, gray = false): Promise<Uint8Array> {
+async function scanPdf(pages = 3, gray = false, ink: number[] = RED): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   const c = doc.context;
   for (let p = 1; p <= pages; p++) {
-    const img = c.register(c.flateStream(scanPixels(p, gray), { Type: 'XObject', Subtype: 'Image', Width: W, Height: H, ColorSpace: gray ? 'DeviceGray' : 'DeviceRGB', BitsPerComponent: 8 }));
+    const img = c.register(c.flateStream(scanPixels(p, gray, ink), { Type: 'XObject', Subtype: 'Image', Width: W, Height: H, ColorSpace: gray ? 'DeviceGray' : 'DeviceRGB', BitsPerComponent: 8 }));
     const page = doc.addPage([600, 800]);
     page.node.set(PDFName.of('Contents'), c.register(c.flateStream('q 600 0 0 800 0 0 cm /S Do Q')));
     page.node.set(PDFName.of('Resources'), c.obj({ XObject: { S: img } }));
@@ -59,7 +60,8 @@ const box = (x0: number, y0: number, w: number, h: number) => {
 };
 const darkIn = (px: { data: ArrayLike<number> }, m: Uint8Array) => {
   let n = 0;
-  for (let i = 0; i < m.length; i++) if (m[i] && px.data[i * 4]! < 80 && px.data[i * 4 + 1]! < 80) n++;
+  // black print: all three channels dark (blue ink has low red and green too, so two channels are not enough)
+  for (let i = 0; i < m.length; i++) if (m[i] && px.data[i * 4]! < 80 && px.data[i * 4 + 1]! < 80 && px.data[i * 4 + 2]! < 80) n++;
   return n;
 };
 const STAMP = box(180, 40, 90, 40);
@@ -113,6 +115,7 @@ describe('red stamps on colour scans', () => {
       ['第 1–3 頁・紅色印章', 'high', true],
       ['第 2 頁・紅色印章', 'low', false],
     ]);
+    expect(stamps[0]!.id).toBe('stamp:red:p1:0');
     expect(stamps[0]!.highlights!.map((h) => h.page)).toEqual([1, 2, 3]);
     const r = stamps[0]!.highlights![0]!.rects[0]!;
     expect(r.x).toBeGreaterThan(0.55); // top right of the page
@@ -207,6 +210,38 @@ describe('red stamps on colour scans', () => {
     for (let y = 40; y < 80; y++) for (let x = 180; x < 270; x++) if (after.data[(y * W + x) * 4]! < 200) marks++;
     expect(marks, 'lettering left as grey shapes').toBe(0);
     expect(darkIn(after, box(30, 30, 120, 80))).toBe(darkIn(before, box(30, 30, 120, 80))); // text elsewhere untouched
+  });
+
+  it('blue stamps: found, never pre-selected (could be a logo), and only the blue ink is lifted', async () => {
+    const BLUE = [40, 60, 200];
+    const input = await scanPdf(3, false, BLUE);
+    const { findings } = await pdfHandler.scan(input, ctx);
+    const stamps = findings.filter((f) => f.location === 'stamp');
+    expect(stamps.map((f) => [f.where, f.confidence, f.defaultSelected])).toEqual([
+      ['第 1–3 頁・藍色印章 / 標誌', 'low', false],
+      ['第 2 頁・藍色印章 / 標誌', 'low', false],
+    ]);
+    const out = await pdfHandler.apply(input, ctx, new Set([stamps[0]!.id]));
+    for (const page of [1, 2, 3]) {
+      const before = await pagePixels(input, page);
+      const after = await pagePixels(out, page);
+      expect(inkLeft(before, STAMP, 'blue')).toBeGreaterThan(500);
+      expect(inkLeft(after, STAMP, 'blue'), `page ${page} blue left`).toBe(0);
+      expect(darkIn(after, STAMP), `page ${page} text kept`).toBe(darkIn(before, STAMP));
+    }
+  });
+
+  it('re-scans of the same file reuse the detection; a cleaned output is checked afresh', async () => {
+    const input = await scanPdf();
+    const start = stampStats.decodes;
+    const first = await pdfHandler.scan(input, ctx);
+    expect(stampStats.decodes - start).toBe(3); // one decode per page image
+    const again = await pdfHandler.scan(input, { ...ctx, regions: [{ id: 'r', rect: { x: 0.1, y: 0.5, w: 0.2, h: 0.1 }, from: 1, to: 1 }] });
+    expect(stampStats.decodes - start).toBe(3); // a region change: no new decodes
+    expect(again.findings.filter((f) => f.location === 'stamp').map((f) => f.id)).toEqual(first.findings.filter((f) => f.location === 'stamp').map((f) => f.id));
+    const out = await pdfHandler.apply(input, ctx, new Set([first.findings.find((f) => f.location === 'stamp')!.id]));
+    await pdfHandler.scan(out, ctx);
+    expect(stampStats.decodes - start).toBeGreaterThan(3); // the output is decoded again
   });
 
   it('grey scans have no colour to go by: nothing is reported', async () => {

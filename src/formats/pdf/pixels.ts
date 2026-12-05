@@ -31,9 +31,25 @@ export interface PixelJob {
   polys: Poly[];
   /**
    * 'area' (default): every pixel inside the polygons becomes paper.
-   * 'ink': only RED ink inside the polygons is removed (a rubber stamp), so black text under it survives.
+   * 'ink': only coloured ink (`color`, default red) inside the polygons is removed (a rubber stamp), so black text
+   * under it survives.
    */
   mode?: 'area' | 'ink';
+  color?: InkColor;
+}
+
+/** Stamp ink colours. Blue ink is red ink with the red and blue channels' roles swapped. */
+export type InkColor = 'red' | 'blue';
+export const INK_COLORS: readonly InkColor[] = ['red', 'blue'];
+/** Strict ink test for a colour (detection and the residual check). */
+export const isInk = (c: InkColor, r: number, g: number, b: number) => (c === 'red' ? isRedInk(r, g, b) : isRedInk(b, g, r));
+/** Swap the red and blue channels in place (to run the red-ink maths on blue ink). */
+function swapRB(d: Uint8ClampedArray | Uint8Array): void {
+  for (let i = 0; i < d.length; i += 4) {
+    const t = d[i]!;
+    d[i] = d[i + 2]!;
+    d[i + 2] = t;
+  }
 }
 
 /**
@@ -298,11 +314,14 @@ const keyOf = (p: ImagePlacement) => `${p.src.key}#${p.instr}`;
  * resources. Returns the replacements for the content-stream rewrite. Throws if a rewritten image fails its check.
  */
 export async function runPixelJobs(doc: PDFDocument, jobs: readonly PixelJob[], codec?: PixelCodec, onProgress?: (done: number, total: number) => void | Promise<void>): Promise<EraseResult> {
-  const byPlacement = new Map<string, { p: ImagePlacement; area: Poly[]; ink: Poly[] }>();
+  const byPlacement = new Map<string, { p: ImagePlacement; area: Poly[]; ink: Map<InkColor, Poly[]> }>();
   for (const j of jobs) {
     const k = keyOf(j.p);
-    const cur = byPlacement.get(k) ?? { p: j.p, area: [], ink: [] };
-    (j.mode === 'ink' ? cur.ink : cur.area).push(...j.polys);
+    const cur = byPlacement.get(k) ?? { p: j.p, area: [], ink: new Map<InkColor, Poly[]>() };
+    if (j.mode === 'ink') {
+      const c = j.color ?? 'red';
+      cur.ink.set(c, [...(cur.ink.get(c) ?? []), ...j.polys]);
+    } else cur.area.push(...j.polys);
     byPlacement.set(k, cur);
   }
   const replaced: EraseResult['replaced'] = [];
@@ -318,15 +337,28 @@ export async function runPixelJobs(doc: PDFDocument, jobs: readonly PixelJob[], 
     const { w, h } = img.px;
     const data = img.px.data;
     const a = pixelMask(p, w, h, area);
-    // ink: only reddish pixels inside the polygons, grown by one pixel to take the anti-aliased fringe too
-    const inkPolys = img.kind === 'color' ? ink : [];
-    const k = pixelMask(p, w, h, inkPolys);
-    const inkErase = new Uint8Array(w * h);
-    let inkCount = 0;
-    if (k.count) {
+    if (a.count) {
+      const fill: [number, number, number] = img.kind === 'color' ? paperColour(img.px, a.mask, a.box) : [255, 255, 255];
+      for (let i = 0; i < w * h; i++) {
+        if (!a.mask[i]) continue;
+        data[i * 4] = fill[0];
+        data[i * 4 + 1] = fill[1];
+        data[i * 4 + 2] = fill[2];
+        if (img.smask) img.smask[i] = 0; // fully transparent: not even the outline of what was there survives
+      }
+    }
+    // ink, one colour at a time (blue runs the red maths on a red/blue-swapped image)
+    const inkMasks: Array<{ color: InkColor; mask: Uint8Array; count: number }> = [];
+    let inkTotal = 0;
+    for (const [color, polys] of img.kind === 'color' ? ink : new Map<InkColor, Poly[]>()) {
+      const k = pixelMask(p, w, h, polys);
+      if (!k.count) continue;
+      inkMasks.push({ color, mask: k.mask, count: k.count });
+      if (color === 'blue') swapRB(data);
+      // only ink-coloured pixels inside the polygons, plus a two-pixel stroke zone around them: JPEG keeps colour at
+      // half resolution, so a stroke's edge is dark but barely coloured — left alone, it draws a readable outline
+      const inkErase = new Uint8Array(w * h);
       for (let i = 0; i < w * h; i++) if (k.mask[i] && isReddish(data[i * 4]!, data[i * 4 + 1]!, data[i * 4 + 2]!)) inkErase[i] = 1;
-      // The stroke zone: two pixels around the red. JPEG keeps colour at half resolution, so a stroke's edge is dark
-      // but barely red — left alone, those pixels draw a grey outline of the stamp that is still readable.
       for (let pass = 0; pass < 2; pass++) {
         const grown = inkErase.slice();
         for (let y = 0; y < h; y++)
@@ -340,24 +372,17 @@ export async function runPixelJobs(doc: PDFDocument, jobs: readonly PixelJob[], 
           }
         inkErase.set(grown);
       }
-      for (let i = 0; i < w * h; i++) if (inkErase[i]) inkCount++;
+      let count = 0;
+      for (let i = 0; i < w * h; i++) if (inkErase[i]) count++;
+      if (count) unstamp(img.px, k.mask, inkErase);
+      inkTotal += count;
+      if (color === 'blue') swapRB(data);
     }
-    if (!a.count && !inkCount) continue;
-    if (a.count) {
-      const fill: [number, number, number] = img.kind === 'color' ? paperColour(img.px, a.mask, a.box) : [255, 255, 255];
-      for (let i = 0; i < w * h; i++) {
-        if (!a.mask[i]) continue;
-        data[i * 4] = fill[0];
-        data[i * 4 + 1] = fill[1];
-        data[i * 4 + 2] = fill[2];
-        if (img.smask) img.smask[i] = 0; // fully transparent: not even the outline of what was there survives
-      }
-    }
-    if (inkCount) unstamp(img.px, k.mask, inkErase);
+    if (!a.count && !inkTotal) continue;
     const stream = await encode(doc, s, img, codec);
     await selfCheck(doc, stream, codec, (px) => {
       if (a.count && hasInk(px, a.mask, a.count)) return '清除範圍內仍有內容';
-      if (k.count && redLeft(px, k.mask) > Math.max(3, k.count * 0.002)) return '印章範圍內仍有紅色';
+      for (const m of inkMasks) if (inkLeft(px, m.mask, m.color) > Math.max(3, m.count * 0.002)) return `印章範圍內仍有${m.color === 'red' ? '紅' : '藍'}色`;
       return null;
     });
     const ref = doc.context.register(stream);
@@ -469,12 +494,13 @@ function paperUnder(px: Pixels, area: Uint8Array, ink: Uint8Array): [number, num
   return [med(hist[0]!), med(hist[1]!), med(hist[2]!)];
 }
 
-/** Strictly red pixels left inside a mask. */
-export function redLeft(px: Pixels, mask: Uint8Array): number {
+/** Pixels of strict stamp ink of a colour left inside a mask. */
+export function inkLeft(px: Pixels, mask: Uint8Array, color: InkColor): number {
   let n = 0;
-  for (let i = 0; i < mask.length; i++) if (mask[i] && isRedInk(px.data[i * 4]!, px.data[i * 4 + 1]!, px.data[i * 4 + 2]!)) n++;
+  for (let i = 0; i < mask.length; i++) if (mask[i] && isInk(color, px.data[i * 4]!, px.data[i * 4 + 1]!, px.data[i * 4 + 2]!)) n++;
   return n;
 }
+export const redLeft = (px: Pixels, mask: Uint8Array) => inkLeft(px, mask, 'red');
 
 function xobjects(doc: PDFDocument, p: ImagePlacement): PDFDict {
   const page = doc.getPage(p.page - 1);

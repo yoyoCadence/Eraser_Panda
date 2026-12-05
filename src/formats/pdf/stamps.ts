@@ -4,7 +4,7 @@ import { dataUrl, pngEncode, thumbnail, type PixelCodec, type Pixels } from '../
 import { pagesLabel } from '../../core/pages';
 import type { NormRect } from '../../core/types';
 import { apply, type ImagePlacement, type InterpretResult, type Matrix } from './content/interpret';
-import { erasable, isRedInk, loadPixels, type PixelJob, type Poly } from './pixels';
+import { erasable, INK_COLORS, isInk, loadPixels, type InkColor, type PixelJob, type Poly } from './pixels';
 import { normRect } from './pdfdoc';
 
 /**
@@ -21,6 +21,7 @@ const SMALL = 640; // detection resolution (longest side, in cells)
 const MIN_RED_CELLS = 12;
 
 interface Found {
+  color: InkColor;
   p: ImagePlacement;
   /** bounding box in image unit space (u, v ∈ 0..1, v up) */
   unit: [number, number, number, number];
@@ -36,7 +37,7 @@ function matrixOf(p: ImagePlacement): Matrix {
 }
 
 /** Clusters of red ink in a decoded image, as boxes in cell coordinates of a ≤ SMALL grid. */
-export function redClusters(px: Pixels): { boxes: Array<[number, number, number, number]>; gw: number; gh: number; f: number } {
+export function inkClusters(px: Pixels, color: InkColor = 'red'): { boxes: Array<[number, number, number, number]>; gw: number; gh: number; f: number } {
   const f = Math.max(1, Math.ceil(Math.max(px.w, px.h) / SMALL));
   const gw = Math.ceil(px.w / f);
   const gh = Math.ceil(px.h / f);
@@ -45,7 +46,7 @@ export function redClusters(px: Pixels): { boxes: Array<[number, number, number,
   for (let y = 0; y < px.h; y++)
     for (let x = 0; x < px.w; x++) {
       const o = (y * px.w + x) * 4;
-      if (isRedInk(d[o]!, d[o + 1]!, d[o + 2]!)) grid[((y / f) | 0) * gw + ((x / f) | 0)] = 1;
+      if (isInk(color, d[o]!, d[o + 1]!, d[o + 2]!)) grid[((y / f) | 0) * gw + ((x / f) | 0)] = 1;
     }
   // close small gaps between strokes so one stamp is one cluster
   const R = 2;
@@ -138,40 +139,63 @@ function scanImages(doc: PDFDocument, res: InterpretResult, codec?: PixelCodec):
   });
 }
 
-export async function scanRedStamps(doc: PDFDocument, res: InterpretResult, jobs: PixelJob[], codec?: PixelCodec): Promise<Candidate[]> {
+/** Stamps found in one image, in its unit square — cached per document, keyed by the image's place in the content. */
+interface Cached {
+  color: InkColor;
+  unit: [number, number, number, number];
+  thumb?: string;
+}
+const cache = new WeakMap<Uint8Array, Map<string, Cached[]>>();
+/** Number of image decodes for stamp detection (tests check the cache). */
+export const stampStats = { decodes: 0 };
+
+/**
+ * Find stamps. `cacheKey` is the document's bytes: re-scans of the same file (every region change, every settings
+ * change) reuse the detection instead of decoding every page image again; a cleaned output is another file and is
+ * checked afresh.
+ */
+export async function scanStamps(doc: PDFDocument, res: InterpretResult, jobs: PixelJob[], codec?: PixelCodec, cacheKey?: Uint8Array): Promise<Candidate[]> {
   const found: Found[] = [];
+  const memo = cacheKey ? (cache.get(cacheKey) ?? new Map<string, Cached[]>()) : new Map<string, Cached[]>();
+  if (cacheKey) cache.set(cacheKey, memo);
   for (const p of scanImages(doc, res, codec)) {
-    const s = doc.context.lookup(p.ref!);
-    if (!(s instanceof PDFRawStream)) continue;
-    const loaded = await loadPixels(doc, s, codec);
-    if (!loaded?.color) continue; // grey / black-and-white scans carry no colour to go by
-    const { px } = loaded;
-    const { boxes, gw, gh, f } = redClusters(px);
+    const key = `${codec ? 'codec' : 'engine'}:${p.src.key}#${p.instr}`; // what can be decoded depends on the codec
+    let stamps = memo.get(key);
+    if (!stamps) {
+      stamps = [];
+      const s = doc.context.lookup(p.ref!);
+      const loaded = s instanceof PDFRawStream ? (stampStats.decodes++, await loadPixels(doc, s, codec)) : null;
+      if (loaded?.color) {
+        // grey / black-and-white scans carry no colour to go by
+        const { px } = loaded;
+        for (const color of INK_COLORS) {
+          const { boxes, f } = inkClusters(px, color);
+          for (const [x1, y1, x2, y2] of boxes) {
+            // cells → pixels (padded by one cell) → unit square (v up)
+            const X1 = Math.max(0, (x1 - 1) * f);
+            const Y1 = Math.max(0, (y1 - 1) * f);
+            const X2 = Math.min(px.w, (x2 + 2) * f);
+            const Y2 = Math.min(px.h, (y2 + 2) * f);
+            let thumb: string | undefined;
+            try {
+              thumb = dataUrl(pngEncode(thumbnail(crop(px, X1, Y1, X2, Y2))), 'image/png');
+            } catch {
+              thumb = undefined;
+            }
+            stamps.push({ color, unit: [X1 / px.w, 1 - Y2 / px.h, X2 / px.w, 1 - Y1 / px.h], thumb });
+          }
+        }
+      }
+      memo.set(key, stamps);
+    }
     const m = matrixOf(p);
-    for (const [x1, y1, x2, y2] of boxes) {
-      // cells → pixels (padded by one cell) → unit square (v up) → user space
-      const pad = 1;
-      const X1 = Math.max(0, (x1 - pad) * f);
-      const Y1 = Math.max(0, (y1 - pad) * f);
-      const X2 = Math.min(px.w, (x2 + 1 + pad) * f);
-      const Y2 = Math.min(px.h, (y2 + 1 + pad) * f);
-      void gw;
-      void gh;
-      const u1 = X1 / px.w;
-      const u2 = X2 / px.w;
-      const v1 = 1 - Y2 / px.h;
-      const v2 = 1 - Y1 / px.h;
+    for (const st of stamps) {
+      const [u1, v1, u2, v2] = st.unit;
       const poly: Poly = [apply(m, u1, v1), apply(m, u2, v1), apply(m, u2, v2), apply(m, u1, v2)];
       const xs = poly.map((q) => q[0]);
       const ys = poly.map((q) => q[1]);
       const rect = normRect(doc, p.page - 1, [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]);
-      let thumb: string | undefined;
-      try {
-        thumb = dataUrl(pngEncode(thumbnail(crop(px, X1, Y1, X2, Y2))), 'image/png');
-      } catch {
-        thumb = undefined;
-      }
-      found.push({ p, unit: [u1, v1, u2, v2], rect, poly, thumb });
+      found.push({ color: st.color, p, unit: st.unit, rect, poly, thumb: st.thumb });
     }
   }
 
@@ -183,7 +207,7 @@ export async function scanRedStamps(doc: PDFDocument, res: InterpretResult, jobs
     const g = groups.find((gr) => {
       const r = gr[0]!.rect;
       const ratio = (fd.rect.w * fd.rect.h) / Math.max(1e-9, r.w * r.h);
-      return !gr.some((x) => x.p.page === fd.p.page) && Math.abs(r.x + r.w / 2 - cx) < 0.04 && Math.abs(r.y + r.h / 2 - cy) < 0.04 && ratio > 0.6 && ratio < 1.67;
+      return gr[0]!.color === fd.color && !gr.some((x) => x.p.page === fd.p.page) && Math.abs(r.x + r.w / 2 - cx) < 0.04 && Math.abs(r.y + r.h / 2 - cy) < 0.04 && ratio > 0.6 && ratio < 1.67;
     });
     if (g) g.push(fd);
     else groups.push([fd]);
@@ -193,27 +217,35 @@ export async function scanRedStamps(doc: PDFDocument, res: InterpretResult, jobs
     const pages = [...new Set(g.map((x) => x.p.page))].sort((a, b) => a - b);
     const repeated = pages.length >= 2;
     const first = g[0]!;
+    const red = first.color === 'red';
+    const label = red ? '紅色印章' : '藍色印章 / 標誌';
+    const ink = red ? '紅色' : '藍色';
+    // Red repeated at the same place is almost always a classification stamp → pre-selected. Blue is not: a blue
+    // mark on every page is as likely a logo or a coloured table header → always left for the user to confirm.
+    const preselect = red && repeated;
     return {
       finding: {
-        id: `stamp:p${first.p.page}:${n}`,
+        id: `stamp:${first.color}:p${first.p.page}:${n}`,
         kind: 'image',
         location: 'stamp',
-        matchText: '紅色印章',
-        context: { before: '', match: '紅色印章', after: '' },
-        where: `${pages.length > 1 ? pagesLabel(pages) : `第 ${pages[0]} 頁`}・紅色印章`,
+        matchText: label,
+        context: { before: '', match: label, after: '' },
+        where: `${pages.length > 1 ? pagesLabel(pages) : `第 ${pages[0]} 頁`}・${label}`,
         page: pages[0],
         rects: [first.rect],
         highlights: g.map((x) => ({ page: x.p.page, rects: [x.rect] })).sort((a, b) => a.page - b.page),
         thumbnail: first.thumb,
-        confidence: repeated ? 'high' : 'low',
+        confidence: preselect ? 'high' : 'low',
         removable: true,
-        defaultSelected: repeated,
-        note: repeated
+        defaultSelected: preselect,
+        note: preselect
           ? `在 ${pages.length} 頁的同一位置出現，像是分級印章；只清除紅色印泥，底下的黑色文字保留`
-          : '請確認：也可能是核准章、簽名或紅筆標註；只清除紅色印泥，底下的黑色文字保留',
+          : red
+            ? '請確認：也可能是核准章、簽名或紅筆標註；只清除紅色印泥，底下的黑色文字保留'
+            : `請確認：可能是藍色印章，也可能是 Logo 或彩色表格${repeated ? `（在 ${pages.length} 頁同一位置出現）` : ''}；只清除${ink}墨跡，底下的黑色文字保留`,
       },
       remove: () => {
-        for (const x of g) jobs.push({ p: x.p, polys: [x.poly], mode: 'ink' });
+        for (const x of g) jobs.push({ p: x.p, polys: [x.poly], mode: 'ink', color: x.color });
       },
     };
   });
