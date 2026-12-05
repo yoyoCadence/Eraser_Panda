@@ -365,6 +365,35 @@ describe('Purview content markings (MSIPCM shapes)', () => {
     assertOpens(out, 'pptx');
   });
 
+  it('never parses worksheets whole: a header picture with no keyword around it is still removed', async () => {
+    const p = parts(load('sample.xlsx'));
+    const sheet = strFromU8(p['xl/worksheets/sheet1.xml']!)
+      .replace(/<oddHeader>[^<]*<\/oddHeader>/, '<oddHeader>&amp;L&amp;G</oddHeader>')
+      .replace(/<oddFooter>[^<]*<\/oddFooter>/, '<oddFooter>&amp;LPage &amp;P</oddFooter>')
+      .replace('</worksheet>', '<legacyDrawingHF xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rIdHF"/></worksheet>');
+    p['xl/worksheets/sheet1.xml'] = strToU8(sheet);
+    p['xl/worksheets/_rels/sheet1.xml.rels'] = strToU8(
+      strFromU8(p['xl/worksheets/_rels/sheet1.xml.rels']!).replace(
+        '</Relationships>',
+        '<Relationship Id="rIdHF" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing" Target="../drawings/vmlDrawingHF1.vml"/></Relationships>',
+      ),
+    );
+    p['xl/drawings/vmlDrawingHF1.vml'] = strToU8(
+      '<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office"><v:shape id="LH" type="#_x0000_t75" style="position:absolute;width:60pt;height:30pt"><v:imagedata o:relid="rId1" o:title="logo"/></v:shape></xml>',
+    );
+    p['xl/drawings/_rels/vmlDrawingHF1.vml.rels'] = strToU8(
+      '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/hflogo.png"/></Relationships>',
+    );
+    p['xl/media/hflogo.png'] = new Uint8Array(readFileSync('tests/fixtures/logo.png'));
+    const input = zipSync(p);
+    const { findings } = await xlsxHandler.scan(input, ctx);
+    const hf = findings.find((f) => f.id === 'xl/worksheets/sheet1.xml#hfimage')!;
+    expect(hf).toBeDefined();
+    const out = await xlsxHandler.apply(input, ctx, new Set([hf.id]));
+    expect(part(out, 'xl/worksheets/sheet1.xml')).not.toMatch(/legacyDrawingHF|&amp;G/);
+    assertOpens(out, 'xlsx');
+  });
+
   it('ordinary shapes are not markings', async () => {
     for (const [name, h] of [
       ['sample.docx', docxHandler],

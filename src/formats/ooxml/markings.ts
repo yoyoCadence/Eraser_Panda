@@ -73,10 +73,22 @@ function textOf(root: Element, format: Format): string {
     .trim();
 }
 
+/**
+ * Parts that can hold a marking shape. Never worksheets / shared strings: those are huge and are only ever read in
+ * fragments (AGENTS.md rule 7) — parsing one whole would also make later `fragment()` calls on it fail.
+ */
+const SHAPE_PARTS: Record<Format, RegExp> = {
+  docx: /wordprocessingml\.(document\.main|template\.main|header|footer|footnotes|endnotes)\+xml$|ms-word\.(document|template)\.macroEnabled\.main\+xml$/,
+  pptx: /presentationml\.(slide|slideLayout|slideMaster|notesSlide|notesMaster|handoutMaster)\+xml$/,
+  xlsx: /officedocument\.drawing\+xml$/,
+};
+
 export function scanContentMarkings(pkg: OoxmlPackage, format: Format, idPrefix = ''): Candidate[] {
   const marks: Mark[] = [];
   for (const part of pkg.paths) {
-    if (!part.endsWith('.xml') || part.startsWith('[') || part.includes('/_rels/')) continue;
+    if (!SHAPE_PARTS[format].test(pkg.contentType(part) ?? '')) continue;
+    // cheap text check first: most parts have no marking, and need no DOM for this scan
+    if (!/MSIPCM|HashCode/i.test(pkg.text(part) ?? '')) continue;
     const doc = pkg.xml(part);
     if (!doc) continue;
     const ids = format === 'docx' ? els(doc, NS.wp, 'docPr') : format === 'pptx' ? els(doc, NS.p, 'cNvPr') : els(doc, NS.xdr, 'cNvPr');
