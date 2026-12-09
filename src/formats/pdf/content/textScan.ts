@@ -173,8 +173,19 @@ export function quadsRect(doc: PDFDocument, page: number, quads: Array<Array<[nu
  * @param erasable whether an image placement's pixels can be erased (decoders available) — enables removing a label
  *   from a scanned page image when the page's invisible OCR text layer says where it is
  */
-export function scanPageText(doc: PDFDocument, compiled: CompiledRules, trackPaths = false, erasable: (p: ImagePlacement) => boolean = () => false): PdfTextScan {
-  const result = interpretAll(doc, trackPaths);
+export async function scanPageText(
+  doc: PDFDocument,
+  compiled: CompiledRules,
+  trackPaths = false,
+  erasable: (p: ImagePlacement) => boolean = () => false,
+  checkpoint?: () => void | Promise<void>,
+): Promise<PdfTextScan> {
+  const result = newResult(trackPaths);
+  for (let i = 0; i < doc.getPageCount(); i++) {
+    const pause = checkpoint?.();
+    if (pause) await pause;
+    interpretPage(doc, i, result);
+  }
   const pixelJobs: PixelJob[] = [];
   const lines = buildLines(result);
   const units: TextUnit[] = [];
@@ -185,6 +196,8 @@ export function scanPageText(doc: PDFDocument, compiled: CompiledRules, trackPat
   const memo = new Map<string, Placement[]>();
 
   for (const line of lines) {
+    const pause = checkpoint?.();
+    if (pause) await pause;
     const { segments, segRun, glyphStarts } = lineText(line);
     const text = segments.map((s) => s.text).join('');
     const bad = (text.match(/�/g) ?? []).length;
@@ -219,6 +232,8 @@ export function scanPageText(doc: PDFDocument, compiled: CompiledRules, trackPat
 
   const candidates = unitCandidates(units, compiled);
   for (const c of candidates) {
+    const pause = checkpoint?.();
+    if (pause) await pause;
     if (!c.cut) continue;
     const m = meta.get(c.cut.unit)!;
     const quads: Array<Array<[number, number]>> = [];

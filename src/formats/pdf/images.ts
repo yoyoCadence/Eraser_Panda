@@ -211,6 +211,8 @@ function occurrences(doc: PDFDocument, scan: PdfTextScan, p: ImagePlacement, mem
 export async function scanPdfImages(doc: PDFDocument, scan: PdfTextScan, ctx: ScanContext): Promise<Candidate[]> {
   const byRef = new Map<string, ImagePlacement[]>();
   for (const p of scan.result.images) {
+    const pause = ctx.checkpoint?.();
+    if (pause) await pause;
     const key = p.ref ? `img${p.ref.objectNumber}_${p.ref.generationNumber}` : `inline:${p.src.key}:${p.instr}`;
     byRef.set(key, [...(byRef.get(key) ?? []), p]);
   }
@@ -218,6 +220,8 @@ export async function scanPdfImages(doc: PDFDocument, scan: PdfTextScan, ctx: Sc
   const groups = new Map<string, ImagePlacement[]>();
   const byContent = new Map<string, string>();
   for (const [key, placements] of byRef) {
+    const pause = ctx.checkpoint?.();
+    if (pause) await pause;
     const first = placements[0]!;
     const rect = quadRect(doc, first);
     const stream = first.ref ? doc.context.lookup(first.ref) : undefined;
@@ -233,6 +237,8 @@ export async function scanPdfImages(doc: PDFDocument, scan: PdfTextScan, ctx: Sc
   const memo = new Map<string, Placement[]>();
   const out: Candidate[] = [];
   for (const [key, placements] of groups) {
+    const pause = ctx.checkpoint?.();
+    if (pause) await pause;
     const first = placements[0]!;
     const occ = placements.flatMap((p) => occurrences(doc, scan, p, memo));
     const pages = new Set<number>(occ.map((o) => o.page));

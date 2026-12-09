@@ -45,7 +45,9 @@ describe('labels in the file name', () => {
     const bytes = new TextEncoder().encode('Budget - Confidential\n');
     const result = await scanWithName('text', bytes, { ...ctx, fileName: name });
     expect(result.findings.map((f) => f.where)).toContain('檔案名稱');
-    const doc: DocState = { key: 'k', name, size: bytes.length, status: 'ready', bytes, format: 'text', result, selected: initialSelection(result), regions: [] };
+    expect(initialSelection(result).size).toBe(0);
+    const selected = new Set(result.findings.map((f) => f.id));
+    const doc: DocState = { key: 'k', name, size: bytes.length, status: 'ready', bytes, format: 'text', result, selected, regions: [] };
     const out = await cleanDoc(doc, ctx);
     expect(out.name).toBe('report_clean.txt');
     expect(out.residual).toBe(0);

@@ -2,9 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { buildRules, loadSettings, saveSettings, type Settings } from '../core/settings';
 import { reportCsv, reportJson } from '../core/report';
 import type { Region, ScanContext } from '../core/types';
-import { BusyOverlay, type Busy } from './BusyOverlay';
+import { BusyOverlay, formatElapsed, type Busy } from './BusyOverlay';
 import { DropZone } from './DropZone';
-import { CLEAN_STEPS, cleanDoc, docContext, download, downloadZip, readAndScan, scanBytes, yieldToUi, type DocState } from './engine';
+import { CLEAN_STEPS, cleanDoc, docContext, download, exportZip, readAndScan, reserveName, scanBytes, unreviewedWarnings, yieldToUi, type CleanOutput, type DocState } from './engine';
 import { FindingsPanel } from './FindingsPanel';
 import { browserDecode, browserPixels, encodePng } from './imageDecode';
 import { createOcr, OCR_AVAILABLE, type OcrEngine, type OcrPages } from '../ocr';
@@ -20,7 +20,6 @@ const STATUS_LABEL: Record<DocState['status'], string> = {
   reading: '讀取中…',
   scanning: '掃描中…',
   ready: '',
-  cleaning: '清除中…',
   done: '已清除',
   error: '無法處理',
 };
@@ -34,6 +33,10 @@ export function App() {
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState<Busy | null>(null);
   const [busySteps, setBusySteps] = useState<readonly string[]>(CLEAN_STEPS);
+  const [exportResult, setExportResult] = useState<{ message: string; endedAt: Date; elapsedMs: number; completed: boolean } | null>(null);
+  const exportJob = useRef<AbortController | null>(null);
+  const downloadNames = useRef(new Set<string>());
+  const ocrRunning = useRef(false);
   const ocrEngine = useRef<Promise<OcrEngine | null> | null>(null);
   /** per-document scan generation: a re-scan result is applied only if no newer scan of that document started */
   const scanGen = useRef(new Map<string, number>());
@@ -44,6 +47,7 @@ export function App() {
   };
   const onSkipped = useCallback((n: number) => setNotice(`資料夾中有 ${n} 個檔案未加入（不支援的格式、Office 暫存鎖定檔 ~$ 或隱藏檔）。`), []);
   const confirmRef = useRef<HTMLDialogElement>(null);
+  const warningRef = useRef<HTMLDialogElement>(null);
   const [dontAsk, setDontAsk] = useState(false);
   useEffect(() => {
     const d = confirmRef.current;
@@ -127,9 +131,11 @@ export function App() {
   /** OCR edition: read the scanned pages that have no text layer, keep the words with the document, re-scan. */
   const runOcr = useCallback(
     async (key: string) => {
+      if (exportJob.current || ocrRunning.current) return;
       const doc = docsRef.current.find((d) => d.key === key);
       const pages = (doc?.result?.ocrPages ?? []).filter((p) => !doc?.ocr?.[p]);
       if (!doc?.bytes || !doc.format || !pages.length) return;
+      ocrRunning.current = true;
       setBusySteps(OCR_STEPS);
       const progress = (step: number, detail?: string) => setBusy({ file: doc.name, index: 1, total: 1, step, detail, title: '正在辨識掃描頁（OCR）' });
       try {
@@ -166,6 +172,7 @@ export function App() {
       } catch (e) {
         patch(key, { cleanError: `OCR 失敗：${(e as Error).message}` });
       } finally {
+        ocrRunning.current = false;
         setBusy(null);
         setBusySteps(CLEAN_STEPS);
       }
@@ -173,54 +180,103 @@ export function App() {
     [patch],
   );
 
-  const clean = useCallback(
-    async (key: string, autoDownload = true, position = { index: 1, total: 1 }) => {
-      const doc = docsRef.current.find((d) => d.key === key);
-      if (!doc || !doc.result) return undefined;
-      patch(key, { status: 'cleaning', cleanError: undefined });
-      setBusy({ file: doc.name, ...position, step: 0 });
-      try {
-        const output = await cleanDoc(doc, ctxRef.current, (step, detail) => setBusy({ file: doc.name, ...position, step, detail }), suffixRef.current);
-        patch(key, { status: 'done', output });
-        if (autoDownload) download(output.name, output.bytes);
-        return output;
-      } catch (e) {
-        // keep the scan result so the user can change the selection and retry
-        patch(key, { status: 'ready', cleanError: `清除失敗：${(e as Error).message}` });
-        return undefined;
-      } finally {
-        if (autoDownload) setBusy(null);
-      }
-    },
-    [patch],
-  );
+  const runExport = useCallback(async (key?: string) => {
+    if (exportJob.current || ocrRunning.current) return;
+    const targets = docsRef.current.filter((d) => (key === undefined || d.key === key) && (d.status === 'ready' || d.status === 'done') && d.result);
+    if (!targets.length || targets.some((d) => d.rescanning)) return;
+    const needsReview = targets.find((d) => unreviewedWarnings(d).length > 0);
+    if (needsReview) {
+      setActiveKey(needsReview.key);
+      return;
+    }
 
-  const cleanAll = useCallback(async () => {
-    // a pending region re-scan means the findings on screen are stale (the new region is not in them yet)
-    if (docsRef.current.some((d) => d.rescanning)) return;
-    const targets = docsRef.current.filter((d) => (d.status === 'ready' || d.status === 'done') && d.result);
-    const outputs = [];
+    const controller = new AbortController();
+    const { signal } = controller;
+    const startedAt = performance.now();
+    const context = ctxRef.current;
+    const suffix = suffixRef.current;
+    const outputs = new Map<string, CleanOutput>();
+    exportJob.current = controller;
+    setBusySteps(CLEAN_STEPS);
+    setExportResult(null);
+    let message = '匯出失敗';
+    let completed = false;
     try {
       for (let i = 0; i < targets.length; i++) {
-        const o = await clean(targets[i]!.key, false, { index: i + 1, total: targets.length });
-        if (o) outputs.push(o);
+        signal.throwIfAborted();
+        const doc = targets[i]!;
+        patch(doc.key, { cleanError: undefined });
+        const progress = (step: number, detail?: string) => {
+          if (!signal.aborted) setBusy({ file: doc.name, index: i + 1, total: targets.length, step, detail, startedAt });
+        };
+        try {
+          outputs.set(doc.key, await cleanDoc(doc, context, progress, suffix, signal));
+        } catch (e) {
+          signal.throwIfAborted();
+          patch(doc.key, { cleanError: `清除失敗：${(e as Error).message}` });
+        }
       }
-      if (outputs.length === 1) download(outputs[0]!.name, outputs[0]!.bytes);
-      else if (outputs.length > 1) downloadZip(outputs);
+
+      const zip = outputs.size > 1;
+      const used = zip ? new Set<string>() : new Set(downloadNames.current);
+      for (const [docKey, output] of outputs) {
+        const name = reserveName(output.name, used);
+        outputs.set(docKey, { ...output, name, report: { ...output.report, outputName: name } });
+      }
+      if (!outputs.size) return;
+      if (zip) setBusy((b) => b && { ...b, detail: '建立 ZIP' });
+      await yieldToUi();
+      signal.throwIfAborted();
+      const file = zip ? exportZip([...outputs.values()]) : outputs.values().next().value!;
+      await yieldToUi();
+      signal.throwIfAborted();
+      const name = zip ? reserveName(file.name, downloadNames.current) : file.name;
+      download(name, file.bytes, zip ? 'application/zip' : undefined);
+      downloadNames.current.add(name.toLowerCase());
+      completed = true;
+      const snapshots = new Map(targets.map((d) => [d.key, d]));
+      setDocs((list) => list.map((doc) => {
+        const output = outputs.get(doc.key);
+        const start = snapshots.get(doc.key);
+        if (!output || !start) return doc;
+        const latest = { ...doc, lastReport: output.report };
+        if (doc.result !== start.result || doc.selected !== start.selected || doc.regions !== start.regions) return latest;
+        return { ...latest, status: 'done', output };
+      }));
+      const failed = targets.length - outputs.size;
+      message = `${zip ? `已送出 ZIP 下載（${outputs.size} 個檔案）` : '已送出檔案下載'}${failed ? `，${failed} 個檔案處理失敗` : ''}`;
+    } catch (e) {
+      message = signal.aborted ? '已取消匯出' : `匯出失敗：${(e as Error).message}`;
     } finally {
+      exportJob.current = null;
       setBusy(null);
+      setExportResult({ message, endedAt: new Date(), elapsedMs: performance.now() - startedAt, completed });
     }
-  }, [clean]);
+  }, [patch]);
+
+  const cancelExport = () => {
+    exportJob.current?.abort();
+    setBusy((b) => b && { ...b, cancelling: true });
+  };
 
   const remove = (key: string) => {
+    scanGen.current.delete(key);
     setDocs((list) => list.filter((d) => d.key !== key));
     if (activeKey === key) setActiveKey(docs.find((d) => d.key !== key)?.key ?? null);
   };
 
-  const reports = docs.filter((d) => d.output).map((d) => d.output!.report);
+  const reports = docs.flatMap((d) => d.lastReport ? [d.lastReport] : []);
   const stamp = () => new Date().toISOString().slice(0, 10).replace(/-/g, '');
 
   const active = docs.find((d) => d.key === activeKey) ?? null;
+  const pendingWarnings = unreviewedWarnings(active);
+  const showWarning = pendingWarnings.length > 0;
+  useEffect(() => {
+    const dialog = warningRef.current;
+    if (showWarning && dialog && !dialog.open) dialog.showModal();
+    if (!showWarning && dialog?.open) dialog.close();
+  }, [showWarning]);
+  const exporting = busy?.startedAt !== undefined;
   const cleanable = docs.filter((d) => (d.status === 'ready' || d.status === 'done') && d.result && d.result.findings.length > 0);
 
   return (
@@ -237,6 +293,15 @@ export function App() {
           🔒 100% 本機處理・不連網
         </span>
       </header>
+
+      {busy && exporting && <BusyOverlay busy={busy} steps={busySteps} onCancel={cancelExport} />}
+      {exportResult && (
+        <div class="export-result" role="status" data-testid="export-result">
+          <b>{exportResult.message}</b>
+          <span>耗時 {formatElapsed(exportResult.elapsedMs)}</span>
+          <span>{exportResult.completed ? '完成時間' : '結束時間'} <time dateTime={exportResult.endedAt.toISOString()}>{exportResult.endedAt.toLocaleString('zh-TW', { hour12: false })}</time></span>
+        </div>
+      )}
 
       {docs.length === 0 ? (
         <main class="landing">
@@ -292,7 +357,7 @@ export function App() {
               ))}
             </ul>
             {cleanable.length > 1 && (
-              <button type="button" class="primary block" onClick={() => guarded(cleanAll)} disabled={!!busy || docs.some((d) => d.rescanning)} data-testid="clean-all">
+              <button type="button" class="primary block" onClick={() => guarded(() => void runExport())} disabled={!!busy || docs.some((d) => d.rescanning)} data-testid="clean-all">
                 {docs.some((d) => d.rescanning) ? '更新框選區域中…' : `🧹 全部清除並下載 ZIP（${cleanable.length} 個檔案）`}
               </button>
             )}
@@ -334,16 +399,38 @@ export function App() {
                 onSelect={(ids) => patch(active.key, { selected: ids, output: undefined, status: 'ready' })}
                 onRegions={(regions) => setRegions(active.key, regions)}
                 ocrAvailable={OCR_AVAILABLE}
+                operationRunning={!!busy}
+                exporting={exporting}
                 onOcr={() => void runOcr(active.key)}
-                onClean={() => guarded(() => void clean(active.key))}
-                onDownloadAgain={() => active.output && download(active.output.name, active.output.bytes)}
+                onClean={() => guarded(() => void runExport(active.key))}
+                onDownloadAgain={() => active.output && download(reserveName(active.output.name, downloadNames.current), active.output.bytes)}
               />
             )}
           </div>
         </main>
       )}
 
-      {busy && <BusyOverlay busy={busy} steps={busySteps} />}
+      {busy && !exporting && <BusyOverlay busy={busy} steps={busySteps} />}
+
+      <dialog
+        ref={warningRef}
+        class="settings confirm"
+        aria-labelledby="classification-title"
+        onCancel={(e) => e.preventDefault()}
+        data-testid="classification-dialog"
+      >
+        <form onSubmit={(e) => {
+          e.preventDefault();
+          if (active) patch(active.key, { reviewedWarnings: new Set([...(active.reviewedWarnings ?? []), ...pendingWarnings.map((f) => f.id)]) });
+        }}>
+          <h2 id="classification-title">本檔案含有分級警語或標記</h2>
+          <p>{active?.name} 有 {pendingWarnings.length} 項需要確認。基於安全考量，這些項目預設保留。</p>
+          <p>按「確定」後可繼續操作。請依公司文件分級與 DLP 規範確認後，再逐項選取需要處理的項目。</p>
+          <div class="dialog-actions">
+            <button type="submit" class="primary" data-testid="classification-ok">確定</button>
+          </div>
+        </form>
+      </dialog>
 
       <dialog
         ref={confirmRef}

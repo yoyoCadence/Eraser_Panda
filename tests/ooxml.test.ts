@@ -334,7 +334,7 @@ describe('Purview content markings (MSIPCM shapes)', () => {
     const scan = await docxHandler.scan(input, ctx);
     const marks = scan.findings.filter((f) => f.id.includes('#msipcm'));
     expect(marks).toHaveLength(1);
-    expect(marks[0]).toMatchObject({ kind: 'watermark', location: 'header', matchText: TEXT, removable: true, defaultSelected: true, confidence: 'high' });
+    expect(marks[0]).toMatchObject({ kind: 'watermark', location: 'header', matchText: TEXT, removable: true, defaultSelected: false, requiresReview: true, confidence: 'high' });
     expect(marks[0]!.where).toBe('頁首 1・Purview 內容標記（頁首）');
     const out = await docxHandler.apply(input, ctx, new Set([marks[0]!.id]));
     const h = part(out, 'word/header1.xml')!;

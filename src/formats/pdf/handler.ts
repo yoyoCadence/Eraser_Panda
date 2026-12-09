@@ -20,9 +20,13 @@ async function collect(bytes: Uint8Array, ctx: ScanContext) {
   const units = [...meta.units, ...scanOutlines(doc), ...form.units, ...scanStructTree(doc)];
   const attachments = scanAttachments(doc);
   const canErase = (p: import('./content/interpret').ImagePlacement) => erasable(doc, p, ctx.pixels);
-  const text = scanPageText(doc, compiled, !!ctx.regions?.length, canErase);
+  const text = await scanPageText(doc, compiled, !!ctx.regions?.length, canErase, ctx.checkpoint);
   const images = await scanPdfImages(doc, text, ctx);
-  const stamps = await scanStamps(doc, text.result, text.pixelJobs, ctx.pixels, bytes, (done, total) => ctx.onProgress?.('尋找彩色印章', done, total));
+  const progress = async (label: string, done: number, total: number) => {
+    await ctx.checkpoint?.();
+    await ctx.onProgress?.(label, done, total);
+  };
+  const stamps = await scanStamps(doc, text.result, text.pixelJobs, ctx.pixels, bytes, (done, total) => progress('尋找彩色印章', done, total));
   const ocr = ctx.ocr
     ? await ocrFindings(doc, text.result, ctx.ocr, compiled, text.pixelJobs, {
         erasable: canErase,
@@ -32,6 +36,7 @@ async function collect(bytes: Uint8Array, ctx: ScanContext) {
   const regions = await scanRegions(doc, text, ctx.regions ?? [], {
     erasable: canErase,
     ink: ctx.verify ? (p, polys) => inkInside(doc, p, polys, ctx.pixels) : undefined,
+    checkpoint: ctx.checkpoint,
   });
   const candidates: Candidate[] = [...regions.candidates, ...text.candidates, ...ocr, ...images, ...stamps, ...unitCandidates(units, compiled), ...meta.candidates, ...scanAnnotations(doc, compiled), ...attachments.candidates];
   const warnings: string[] = [...form.warnings];
@@ -59,7 +64,7 @@ async function collect(bytes: Uint8Array, ctx: ScanContext) {
       form.finalize,
       async () => {
         // erase pixels first: the content rewrite below then points each affected placement at its erased copy
-        const { replaced } = await runPixelJobs(doc, text.pixelJobs, ctx.pixels, (done, total) => ctx.onProgress?.('清除掃描影像', done, total));
+        const { replaced } = await runPixelJobs(doc, text.pixelJobs, ctx.pixels, (done, total) => progress('清除掃描影像', done, total));
         for (const r of replaced) {
           const m = text.replaces.get(r.p.src.key) ?? new Map<number, string>();
           m.set(r.p.instr, r.name);
@@ -95,7 +100,11 @@ export const pdfHandler: FormatHandler = {
   async apply(bytes, ctx, removeIds) {
     const { doc, candidates, finalize } = await collect(bytes, ctx);
     applyCandidates(candidates.filter((c) => c.finding.removable && removeIds.has(c.finding.id)));
-    for (const f of finalize) await f();
+    for (const f of finalize) {
+      await ctx.checkpoint?.();
+      await f();
+    }
+    await ctx.checkpoint?.();
     return savePdf(doc);
   },
 };

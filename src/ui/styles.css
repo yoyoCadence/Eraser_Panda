@@ -920,6 +920,45 @@ button.link {
   box-shadow: 0 12px 40px rgba(16, 24, 40, 0.18);
 }
 
+.export-progress {
+  position: sticky;
+  inset: 0 auto auto;
+  z-index: 20;
+  padding-block: 8px;
+  backdrop-filter: none;
+}
+
+.export-progress .busy-card {
+  width: min(660px, 100%);
+  padding: 10px 14px;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.export-progress .busy-spinner {
+  width: 22px;
+  height: 22px;
+  border-width: 3px;
+}
+
+.busy-heading,
+.export-result {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 12px;
+}
+
+.busy-clock {
+  font-variant-numeric: tabular-nums;
+}
+
+.export-result {
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+
 /* a transform animation runs on the compositor, so it keeps turning while the main thread is busy cleaning */
 .busy-spinner {
   flex: none;
