@@ -81,6 +81,8 @@ export interface Finding {
   removable: boolean;
   /** Pre-checked in the UI. */
   defaultSelected: boolean;
+  /** An identified classification marking that must begin unselected and be reviewed manually. */
+  requiresReview?: boolean;
   /** Extra explanation shown to the user. */
   note?: string;
 }
@@ -185,6 +187,8 @@ export interface ScanContext {
   ocr?: import('../ocr/types').OcrPages;
   /** Progress of long steps inside a handler (e.g. erasing many scanned pages); may return a promise to let the UI paint. */
   onProgress?: (label: string, done: number, total: number) => void | Promise<void>;
+  /** Cooperatively yield to the caller and check for cancellation during long loops. */
+  checkpoint?: () => void | Promise<void>;
   /**
    * Verification scan of a cleaned output: handlers may do extra (slower) checks, e.g. decode images to tell an
    * already-erased area from one that still has ink.

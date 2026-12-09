@@ -128,7 +128,8 @@ export function scanContentMarkings(pkg: OoxmlPackage, format: Format, idPrefix 
         part: first.part,
         confidence: 'high',
         removable: true,
-        defaultSelected: true,
+        defaultSelected: false,
+        requiresReview: true,
         note: `敏感度標籤自動加上的文字方塊（圖形名稱 MSIPCM…）；整個文字方塊將被移除${list.length > 1 ? `（共 ${list.length} 處）` : ''}`,
       },
       remove: () => {

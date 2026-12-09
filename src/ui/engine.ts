@@ -7,7 +7,7 @@ import { rawScan, type RawHit } from '../verify/raw';
 import type { FormatId, Region, ScanContext, ScanResult } from '../core/types';
 import { handlerFor } from '../formats';
 
-export type DocStatus = 'reading' | 'scanning' | 'ready' | 'cleaning' | 'done' | 'error';
+export type DocStatus = 'reading' | 'scanning' | 'ready' | 'done' | 'error';
 
 export interface CleanOutput {
   name: string;
@@ -33,7 +33,10 @@ export interface DocState {
   error?: string;
   result?: ScanResult;
   selected: Set<string>;
+  reviewedWarnings?: ReadonlySet<string>;
   output?: CleanOutput;
+  /** Most recent download's audit report, even when the current selection has changed. */
+  lastReport?: ReportFile;
   /** last cleaning attempt failed (the scan result is still valid) */
   cleanError?: string;
   /** user-drawn removal regions (PDF) */
@@ -79,10 +82,33 @@ export const yieldToUi = () =>
     setTimeout(go, 50);
   });
 
+/** Check on each iteration, but only wait for a frame once a slice of work has elapsed. */
+function workCheckpoint(check: () => void) {
+  let sliceStart = performance.now();
+  return () => {
+    check();
+    if (performance.now() - sliceStart < 32) return;
+    return yieldToUi().then(() => {
+      sliceStart = performance.now();
+      check();
+    });
+  };
+}
+
 /** Handler scan + labels in the file name (the name is not part of the bytes, so handlers never see it). */
 export async function scanWithName(format: FormatId, bytes: Uint8Array, ctx: ScanContext): Promise<ScanResult> {
   const result = await handlerFor(format)!.scan(bytes, ctx);
-  return { ...result, findings: [...scanFileName(ctx.fileName, ctx.rules), ...result.findings] };
+  const labelRules = new Set(ctx.rules.filter((r) => r.category === 'label').map((r) => r.id));
+  const findings = [...scanFileName(ctx.fileName, ctx.rules), ...result.findings].map((f) =>
+    f.requiresReview || f.location === 'label' || (f.ruleId && labelRules.has(f.ruleId))
+      ? { ...f, defaultSelected: false, requiresReview: true }
+      : f,
+  );
+  return { ...result, findings };
+}
+
+export function unreviewedWarnings(doc: DocState | null) {
+  return doc?.result?.findings.filter((f) => f.requiresReview && !doc.reviewedWarnings?.has(f.id)) ?? [];
 }
 
 /** The scan context for one document: shared settings + this file's name and regions. */
@@ -143,8 +169,12 @@ export async function scanBytes(
 ): Promise<void> {
   try {
     await yieldToUi();
+    if (!isCurrent()) return;
     const onProgress = progressText((text) => isCurrent() && patch(key, { progress: text }));
-    const result = await scanWithName(format, bytes, { ...ctx, onProgress });
+    const checkpoint = workCheckpoint(() => {
+      if (!isCurrent()) throw new DOMException('Scan superseded', 'AbortError');
+    });
+    const result = await scanWithName(format, bytes, { ...ctx, onProgress, checkpoint });
     if (!isCurrent()) return;
     const prev = typeof previous === 'function' ? previous() : previous;
     patch(key, { status: 'ready', rescanning: false, progress: undefined, result, selected: initialSelection(result, prev), output: undefined, error: undefined });
@@ -153,30 +183,38 @@ export async function scanBytes(
   }
 }
 
-export async function cleanDoc(doc: DocState, baseCtx: ScanContext, onStep: CleanProgress = () => {}, suffix = '_clean'): Promise<CleanOutput> {
+export async function cleanDoc(doc: DocState, baseCtx: ScanContext, onStep: CleanProgress = () => {}, suffix = '_clean', signal?: AbortSignal): Promise<CleanOutput> {
   const handler = handlerFor(doc.format!)!;
+  const check = () => signal?.throwIfAborted();
+  const step = async (index: number) => {
+    check();
+    onStep(index);
+    await yieldToUi();
+    check();
+  };
   // same context as the scan, so removals match what was shown; long handler steps report per-item progress
   const ctx: ScanContext = {
     ...docContext(baseCtx, doc),
     onProgress: progressText((text) => onStep(0, text)),
+    checkpoint: workCheckpoint(check),
   };
-  onStep(0);
-  await yieldToUi();
+  await step(0);
   const ids = new Set([...doc.selected].filter((id) => doc.result!.findings.some((f) => f.id === id && f.removable)));
   const bytes = await handler.apply(doc.bytes!, ctx, ids);
   const name = outputFileName(doc.name, doc.result!.findings, ids, suffix);
   // Verify: re-scan the output — its bytes AND its name. Everything still found must be something the user kept.
-  onStep(1);
-  await yieldToUi();
+  await step(1);
   const rescan = await scanWithName(doc.format!, bytes, { ...ctx, onProgress: progressText((text) => onStep(1, text)), fileName: name, verify: true });
   const kept = doc.result!.findings.length - ids.size;
   const residual = Math.max(0, rescan.findings.length - kept);
-  onStep(2);
-  await yieldToUi();
+  await step(2);
   const raw = rawScan(doc.format!, bytes, compileRules(ctx.rules));
-  onStep(3);
-  await yieldToUi();
+  await step(3);
   const findings = doc.result!.findings;
+  const sha256In = await sha256(doc.bytes!);
+  check();
+  const sha256Out = await sha256(bytes);
+  check();
   const report: ReportFile = {
     file: doc.name,
     format: doc.format!,
@@ -184,8 +222,8 @@ export async function cleanDoc(doc: DocState, baseCtx: ScanContext, onStep: Clea
     processedAt: new Date().toISOString(),
     sizeIn: doc.bytes!.length,
     sizeOut: bytes.length,
-    sha256In: await sha256(doc.bytes!),
-    sha256Out: await sha256(bytes),
+    sha256In,
+    sha256Out,
     removed: findings.filter((f) => ids.has(f.id)),
     kept: findings.filter((f) => f.removable && !ids.has(f.id)),
     manual: findings.filter((f) => !f.removable),
@@ -208,18 +246,19 @@ export function download(name: string, bytes: Uint8Array, mime = 'application/oc
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-export function downloadZip(outputs: CleanOutput[]): void {
-  const used = new Set<string>();
-  const files: Record<string, [Uint8Array, { level: 0 }]> = {};
-  for (const o of outputs) {
-    let name = o.name;
-    for (let i = 2; used.has(name); i++) name = o.name.replace(/(\.[^.]*)?$/, `(${i})$1`);
-    used.add(name);
-    files[name] = [o.bytes, { level: 0 }];
-  }
+/** Reserve a distinct name on case-insensitive file systems and inside ZIP archives. */
+export function reserveName(name: string, used: Set<string>): string {
+  let candidate = name;
+  for (let i = 2; used.has(candidate.toLowerCase()); i++) candidate = name.replace(/(\.[^.]+)?$/, ` (${i})$1`);
+  used.add(candidate.toLowerCase());
+  return candidate;
+}
+
+export function exportZip(outputs: CleanOutput[]): { name: string; bytes: Uint8Array } {
+  const files = Object.fromEntries<[Uint8Array, { level: 0 }]>(outputs.map((o) => [o.name, [o.bytes, { level: 0 }]]));
   const d = new Date();
   const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
-  download(`EraserPanda_clean_${stamp}.zip`, zipSync(files), 'application/zip');
+  return { name: `EraserPanda_clean_${stamp}.zip`, bytes: zipSync(files) };
 }
 
 function errorMessage(e: unknown): string {

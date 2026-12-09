@@ -113,6 +113,7 @@ export interface RegionOptions {
   erasable?: (p: ImagePlacement) => boolean;
   /** verification scans only: is there still something visible inside the polygons? (decodes the image) */
   ink?: (p: ImagePlacement, polys: Poly[]) => Promise<boolean>;
+  checkpoint?: () => void | Promise<void>;
 }
 
 const boxPoly = (b: Box): Poly => [
@@ -159,6 +160,8 @@ export async function scanRegions(doc: PDFDocument, scan: PdfTextScan, regions: 
     if (boxes.size) {
       // text
       for (const run of res.runs) {
+        const pause = opts.checkpoint?.();
+        if (pause) await pause;
         const pls = placementsOf(res, run.src, memo);
         if (!pls.some((pl) => boxes.has(pl.page))) continue;
         run.quads.forEach((q, gi) => {
@@ -177,6 +180,8 @@ export async function scanRegions(doc: PDFDocument, scan: PdfTextScan, regions: 
       }
       // images
       for (const im of res.images) {
+        const pause = opts.checkpoint?.();
+        if (pause) await pause;
         const pls = placementsOf(res, im.src, memo);
         if (!pls.some((pl) => boxes.has(pl.page))) continue;
         const at = pls.map((pl) => {
@@ -211,6 +216,8 @@ export async function scanRegions(doc: PDFDocument, scan: PdfTextScan, regions: 
       }
       // vector graphics
       for (const path of res.paths) {
+        const pause = opts.checkpoint?.();
+        if (pause) await pause;
         if (path.clip) continue;
         const pls = placementsOf(res, path.src, memo);
         if (!pls.some((pl) => boxes.has(pl.page))) continue;
@@ -231,6 +238,8 @@ export async function scanRegions(doc: PDFDocument, scan: PdfTextScan, regions: 
       }
       // annotations (page-level objects: no sharing)
       for (const [p, b] of boxes) {
+        const pause = opts.checkpoint?.();
+        if (pause) await pause;
         const list = doc.getPage(p - 1).node.Annots();
         if (!list) continue;
         for (let i = 0; i < list.size(); i++) {

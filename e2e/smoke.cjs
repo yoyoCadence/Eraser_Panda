@@ -47,6 +47,13 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
 
   await page.goto('file://' + html);
   await page.getByTestId('dropzone').waitFor();
+  const reviewCheckboxes = () => page.locator('[data-requires-review="true"] input[type=checkbox]');
+  const acknowledgeWarnings = async () => {
+    if (await page.locator('[data-requires-review="true"]').count()) await page.getByTestId('classification-ok').click();
+  };
+  const selectReviewedWarnings = async () => {
+    for (const box of await reviewCheckboxes().all()) await box.check();
+  };
   if (shots) await page.screenshot({ path: path.join(shots, '1-landing.png') });
 
   // ---- folder picker: supported files only; lock / hidden / unsupported files are skipped with a notice ----
@@ -59,6 +66,8 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
   await page.locator('.filelist li', { hasText: 'budget.xlsx' }).waitFor();
   check('folder: supported file added', (await page.locator('.filelist li').count()) === 1);
   check('folder: skipped files reported', (await page.getByTestId('notice').innerText()).includes('3 個檔案未加入'));
+  await page.getByTestId('findings-panel').waitFor();
+  await acknowledgeWarnings();
   await page.locator('.filelist li', { hasText: 'budget.xlsx' }).locator('.file-x').click();
 
   // ---- legacy format gets an actionable message ----
@@ -72,6 +81,15 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
   await page.getByTestId('file-input').setInputFiles(path.join(fixtures, 'sample.docx'));
   await page.locator('.filelist li', { hasText: 'sample.docx' }).locator('.file-btn').click();
   await page.getByTestId('findings-panel').waitFor();
+  const classification = page.getByTestId('classification-dialog');
+  await classification.waitFor();
+  if (shots) await page.screenshot({ path: path.join(shots, '9-classification.png') });
+  await page.keyboard.press('Escape');
+  check('classification prompt requires confirmation', await classification.isVisible());
+  check('classification items start unchecked', await reviewCheckboxes().count() > 0 && await page.locator('[data-requires-review="true"] input:checked').count() === 0);
+  await acknowledgeWarnings();
+  await page.getByRole('button', { name: '全選其他項目', exact: true }).click();
+  check('acknowledgement and selecting other findings leave classification items unchecked', await page.locator('[data-requires-review="true"] input:checked').count() === 0);
   const panelText = await page.getByTestId('findings-panel').innerText();
   check('lists header label', panelText.includes('頁首 1'));
   check('lists Purview label metadata', panelText.includes('敏感度標籤「Confidential」'));
@@ -84,6 +102,7 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
   if (shots) await page.screenshot({ path: path.join(shots, '2-findings.png'), fullPage: true });
 
   // ---- mark one exception (the header label), then clean ----
+  await selectReviewedWarnings();
   const headerRow = page.locator('[data-group="hf"] li', { hasText: '頁首 1' }).first();
   await headerRow.locator('input[type=checkbox]').uncheck();
   await page.getByTestId('clean-one').click();
@@ -121,6 +140,7 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
   await page.locator('.filelist li', { hasText: 'sample.pptx' }).locator('.file-btn').click();
   await page.getByTestId('findings-panel').waitFor();
   await page.waitForFunction(() => document.querySelector('[data-testid=findings-panel]')?.textContent?.includes('Apollo'));
+  await acknowledgeWarnings();
   check('custom keyword found', (await page.getByTestId('findings-panel').innerText()).includes('Apollo'));
   await page.locator('.filelist li', { hasText: 'sample.docx' }).locator('.file-btn').click();
   await page.waitForFunction(() => document.querySelector('[data-testid=findings-panel]')?.textContent?.includes('Logo（符合樣本）'), null, { timeout: 15000 });
@@ -139,6 +159,8 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
   await page.locator('.filelist li', { hasText: 'office.pdf' }).locator('.file-btn').click();
   await page.getByTestId('findings-panel').waitFor();
   await page.waitForFunction(() => document.querySelector('[data-testid=findings-panel]')?.textContent?.includes('圖章'));
+  await acknowledgeWarnings();
+  await selectReviewedWarnings();
   const canvas = page.locator('[data-testid=pdf-preview] canvas').first();
   await canvas.waitFor({ timeout: 15000 });
   const painted = await canvas.evaluate((c) => {
@@ -228,6 +250,53 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
   check('pages 2–4: box and its text removed', regionOut.slice(1).every((t) => !t.includes('700 540 110 30 re') && !t.includes('ACME') && !t.includes('41434d45')));
   check('pages 2–4: body text kept', regionOut.every((t, i) => t.includes(`(Body line ${i + 1})`)));
 
+  // Hold a report digest so the export overlaps real preview edits regardless of machine speed.
+  await page.evaluate(() => {
+    const subtle = window.crypto.subtle;
+    const digest = subtle.digest;
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    subtle.digest = async (...args) => {
+      await gate;
+      return digest.apply(subtle, args);
+    };
+    window.releaseTestDigest = () => {
+      subtle.digest = digest;
+      release();
+      delete window.releaseTestDigest;
+    };
+  });
+  let cancelledDownload = false;
+  const trackCancelledDownload = () => { cancelledDownload = true; };
+  page.on('download', trackCancelledDownload);
+  await page.getByTestId('clean-one').click();
+  await page.waitForFunction(() => /^\d\d:\d\d:(?!00)\d\d$/.test(document.querySelector('[data-testid=export-elapsed]')?.textContent ?? ''));
+  await page.getByTestId('draw-toggle').click();
+  const p1 = page.locator('.pdf-page[data-page="1"]');
+  await p1.scrollIntoViewIfNeeded();
+  const firstBox = await p1.boundingBox();
+  await page.mouse.move(firstBox.x + firstBox.width * 0.06, firstBox.y + firstBox.height * 0.46);
+  await page.mouse.down();
+  await page.mouse.move(firstBox.x + firstBox.width * 0.28, firstBox.y + firstBox.height * 0.53, { steps: 5 });
+  await page.mouse.up();
+  check('can select on another PDF page while export is running', await page.getByTestId('pending-from').inputValue() === '1');
+  await page.getByTestId('pending-add').click();
+  await page.getByTestId('region-row').nth(1).waitFor();
+  if (shots) await page.screenshot({ path: path.join(shots, '8-export.png') });
+  await page.getByTestId('cancel-export').click();
+  await page.evaluate(() => window.releaseTestDigest());
+  await page.waitForFunction(() => document.querySelector('[data-testid=export-result]')?.textContent.includes('已取消匯出'));
+  page.off('download', trackCancelledDownload);
+  check('cancelled export sends no file and keeps the new region', !cancelledDownload && await page.getByTestId('region-row').count() === 2);
+
+  const [retryDl] = await Promise.all([page.waitForEvent('download'), page.getByTestId('clean-one').click()]);
+  check('retry names the new download separately', retryDl.suggestedFilename() === 'sheet_clean (2).pdf', retryDl.suggestedFilename());
+  const retryText = await PDFDocumentLoadPages(fs.readFileSync(await retryDl.path()));
+  check('new region is applied on the next export', !retryText[0].includes('(Body line 1)') && retryText[1].includes('(Body line 2)'));
+  const completion = page.getByTestId('export-result');
+  await completion.waitFor();
+  check('completed export displays elapsed and completion time', /耗時 \d\d:\d\d:\d\d.*完成時間/s.test(await completion.innerText()) && Number.isFinite(Date.parse(await completion.locator('time').getAttribute('datetime'))));
+
   // ---- scanned PDFs: B/W (CCITT G4) previews; the label is erased from the PIXELS; a box erases a body line ----
   /** fraction of dark pixels in a normalised rect of page 1's canvas */
   const darkness = (r) =>
@@ -251,6 +320,8 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
     await page.getByTestId('file-input').setInputFiles(path.join(fixtures, f));
     await page.locator('.filelist li', { hasText: f }).locator('.file-btn').click();
     await page.getByTestId('findings-panel').waitFor();
+    await acknowledgeWarnings();
+    await selectReviewedWarnings();
     await freshCanvas();
     const before = { label: await darkness(LABEL), body: await darkness(BODY), frame: await darkness(FRAME) };
     check(`${f}: scan renders in the preview`, before.label > 0.02 && before.body > 0.02, JSON.stringify(before));
@@ -300,6 +371,7 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
   await page.getByTestId('file-input').setInputFiles(path.join(fixtures, 'scanned_color.pdf'));
   await page.locator('.filelist li', { hasText: 'scanned_color.pdf' }).locator('.file-btn').click();
   await page.getByTestId('findings-panel').waitFor();
+  await acknowledgeWarnings();
   await page.waitForFunction(() => document.querySelector('[data-group="stamp"]')?.textContent?.includes('第 1–2 頁'), null, { timeout: 30000 });
   check('red stamp found on both pages', (await page.locator('[data-group="stamp"] li').count()) === 1);
   check('stamp pre-selected (same place on 2 pages)', await page.locator('[data-group="stamp"] li input[type=checkbox]').isChecked());
@@ -341,6 +413,7 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
   await page.getByTestId('file-input').setInputFiles([{ name: 'broken_scan.pdf', mimeType: 'application/pdf', buffer: badPdf }]);
   await page.locator('.filelist li', { hasText: 'broken_scan.pdf' }).locator('.file-btn').click();
   await page.getByTestId('findings-panel').waitFor();
+  await acknowledgeWarnings();
   await page.getByTestId('draw-toggle').click();
   const badBox = await page.locator('.pdf-page[data-page="1"]').boundingBox();
   await page.mouse.move(badBox.x + badBox.width * 0.1, badBox.y + badBox.height * 0.1);
@@ -372,6 +445,9 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
   await page.getByTestId('file-input').setInputFiles([{ name: 'ACME_Confidential_notes.txt', mimeType: 'text/plain', buffer: Buffer.from('meeting notes\n') }]);
   await page.locator('.filelist li', { hasText: 'ACME_Confidential_notes.txt' }).locator('.file-btn').click();
   await page.getByTestId('findings-panel').waitFor();
+  await acknowledgeWarnings();
+  check('acknowledging a file with only classification findings leaves export disabled', await page.getByTestId('clean-one').isDisabled());
+  await selectReviewedWarnings();
   check('file name label listed', (await page.getByTestId('findings-panel').innerText()).includes('檔案名稱'));
   const [nameDl] = await Promise.all([page.waitForEvent('download'), page.getByTestId('clean-one').click()]);
   check('download name drops the label', nameDl.suggestedFilename() === 'ACME_notes_clean.txt', nameDl.suggestedFilename());

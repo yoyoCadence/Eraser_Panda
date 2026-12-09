@@ -36,6 +36,8 @@ interface Props {
   onRegions: (regions: Region[]) => void;
   /** this edition contains the OCR engine */
   ocrAvailable?: boolean;
+  operationRunning: boolean;
+  exporting: boolean;
   onOcr?: () => void;
   onClean: () => void;
   onDownloadAgain: () => void;
@@ -48,7 +50,7 @@ interface Pending {
   to: number;
 }
 
-export function FindingsPanel({ doc, onSelect, onRegions, ocrAvailable, onOcr, onClean, onDownloadAgain }: Props) {
+export function FindingsPanel({ doc, onSelect, onRegions, ocrAvailable, operationRunning, exporting, onOcr, onClean, onDownloadAgain }: Props) {
   const findings = doc.result?.findings ?? [];
   const [filter, setFilter] = useState('');
   const [focus, setFocus] = useState<{ id: string | null; tick: number }>({ id: null, tick: 0 });
@@ -74,7 +76,7 @@ export function FindingsPanel({ doc, onSelect, onRegions, ocrAvailable, onOcr, o
     onSelect(next);
   };
   const proseIds = removable.filter((f) => f.location === 'body' && f.confidence !== 'high').map((f) => f.id);
-  const busy = doc.status === 'cleaning';
+  const busy = operationRunning && !exporting;
   const selectedCount = removable.filter((f) => sel.has(f.id)).length;
 
   // ---- user-drawn removal regions (PDF) ----
@@ -144,7 +146,7 @@ export function FindingsPanel({ doc, onSelect, onRegions, ocrAvailable, onOcr, o
             <span>
               🔍 {list}是<b>沒有文字層的掃描影像</b>：上面的標籤要先用 OCR 辨識才找得到（每頁約 2–5 秒，全部在這台電腦上執行）。
             </span>
-            <button type="button" class="primary" onClick={onOcr} disabled={busy} data-testid="ocr-run">
+            <button type="button" class="primary" onClick={onOcr} disabled={operationRunning} data-testid="ocr-run">
               執行 OCR
             </button>
           </div>
@@ -160,17 +162,11 @@ export function FindingsPanel({ doc, onSelect, onRegions, ocrAvailable, onOcr, o
       ) : (
         <>
           <div class="actionbar">
-            <button type="button" class="primary" disabled={busy || !!doc.rescanning || selectedCount === 0} onClick={onClean} data-testid="clean-one">
-              {busy ? (
-                <>
-                  <span class="btn-spinner" aria-hidden="true" /> 清除中…
-                </>
-              ) : (
-                `🧹 清除 ${selectedCount} 項並下載`
-              )}
+            <button type="button" class="primary" disabled={operationRunning || !!doc.rescanning || selectedCount === 0} onClick={onClean} data-testid="clean-one">
+              🧹 清除 {selectedCount} 項並下載
             </button>
-            <button type="button" onClick={() => set(removable.map((f) => f.id), true)} disabled={busy}>
-              全選
+            <button type="button" onClick={() => set(removable.filter((f) => !f.requiresReview).map((f) => f.id), true)} disabled={busy}>
+              {removable.some((f) => f.requiresReview) ? '全選其他項目' : '全選'}
             </button>
             <button type="button" onClick={() => set(removable.map((f) => f.id), false)} disabled={busy}>
               全不選
@@ -350,7 +346,7 @@ export function FindingsPanel({ doc, onSelect, onRegions, ocrAvailable, onOcr, o
                 }}
                 regions={showRegions ? doc.regions : []}
                 regionState={regionState}
-                drawing={drawing && showRegions}
+                drawing={drawing && showRegions && !busy}
                 pending={showRegions ? pending : null}
                 onDrawn={(page, rect) => {
                   setDrawing(false);
@@ -513,7 +509,7 @@ interface RowProps {
 function FindingRow({ f, checked, disabled, focused, onToggle, onLocate }: RowProps) {
   const ctx = f.context ?? { before: '', match: f.matchText, after: '' };
   return (
-    <li class={`finding${f.removable ? '' : ' report'}${f.removable && !checked ? ' kept' : ''}${focused ? ' focused' : ''}`} data-finding-id={f.id}>
+    <li class={`finding${f.removable ? '' : ' report'}${f.removable && !checked ? ' kept' : ''}${focused ? ' focused' : ''}`} data-finding-id={f.id} data-requires-review={f.requiresReview || undefined}>
       <label>
         {f.removable ? <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onToggle(e.currentTarget.checked)} /> : <span class="nocheck">ℹ️</span>}
         <span class="snippet">
@@ -542,7 +538,7 @@ function FindingRow({ f, checked, disabled, focused, onToggle, onLocate }: RowPr
       </label>
       {(f.note || (f.removable && !checked)) && (
         <p class="note">
-          {f.removable && !checked && <span class="tag keep">例外・保留</span>}
+          {f.removable && !checked && <span class="tag keep">{f.requiresReview ? '預設保留・請手動確認' : '例外・保留'}</span>}
           {f.confidence === 'high' && f.removable && <span class="tag high">高信心</span>}
           {f.confidence === 'low' && f.removable && <span class="tag low">請確認</span>}
           {f.note}
