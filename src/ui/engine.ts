@@ -41,8 +41,6 @@ export interface DocState {
   cleanError?: string;
   /** user-drawn removal regions (PDF) */
   regions: Region[];
-  /** OCR results of scanned pages without a text layer (OCR edition) */
-  ocr?: import('../ocr/types').OcrPages;
   /** a background re-scan is running (regions changed) — the panel stays usable */
   rescanning?: boolean;
   /** what a long scan is doing right now ("尋找彩色印章 12 / 300") */
@@ -53,10 +51,10 @@ export interface DocState {
  * Turn a handler's per-item progress into text, at most a few times a second (each update waits for a frame, so
  * reporting every item of a 300-page scan would itself cost seconds). The first and the last update always show.
  */
-export function progressText(show: (text: string) => void, minGap = 150): NonNullable<ScanContext['onProgress']> {
+export function progressText(show: (text: string) => void, minGap = 150, showSingle = false): NonNullable<ScanContext['onProgress']> {
   let last = -Infinity;
   return async (label, done, total) => {
-    if (total <= 1) return;
+    if (total < 1 || (total === 1 && !showSingle)) return;
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     if (done > 0 && done < total && now - last < minGap) return;
     last = now;
@@ -113,8 +111,8 @@ export function unreviewedWarnings(doc: DocState | null) {
 }
 
 /** The scan context for one document: shared settings + this file's name and regions. */
-export function docContext(base: ScanContext, doc: Pick<DocState, 'name' | 'regions'> & { ocr?: DocState['ocr'] }): ScanContext {
-  return { ...base, fileName: doc.name, regions: doc.regions, ocr: doc.ocr };
+export function docContext(base: ScanContext, doc: Pick<DocState, 'name' | 'regions' | 'result'>): ScanContext {
+  return { ...base, fileName: doc.name, regions: doc.regions, ocr: doc.result?.ocr };
 }
 
 /** Steps of cleaning one file, shown in the progress overlay. */
@@ -123,17 +121,27 @@ export type CleanProgress = (step: number, detail?: string) => void;
 
 export type Patch = (key: string, patch: Partial<DocState>) => void;
 
-export async function readAndScan(file: File, key: string, ctx: ScanContext, patch: Patch): Promise<void> {
+export async function readAndScan(
+  file: File,
+  key: string,
+  context: () => ScanContext,
+  patch: Patch,
+  isCurrent: () => boolean,
+  recognizeOcr: NonNullable<ScanContext['recognizeOcr']>,
+): Promise<void> {
   try {
+    if (!isCurrent()) return;
     const bytes = new Uint8Array(await file.arrayBuffer());
+    if (!isCurrent()) return;
     const det = detectFormat(file.name, bytes);
     if (!det.ok) return patch(key, { status: 'error', error: det.message, bytes });
     const handler = handlerFor(det.format);
     if (!handler) return patch(key, { status: 'error', format: det.format, bytes, error: '不支援的檔案格式。' });
     patch(key, { status: 'scanning', bytes, format: det.format });
-    await scanBytes(key, bytes, det.format, docContext(ctx, { name: file.name, regions: [] }), patch);
+    const ctx = docContext(context(), { name: file.name, regions: [] });
+    await scanBytes(key, bytes, det.format, { ...ctx, recognizeOcr }, patch, undefined, isCurrent, context);
   } catch (e) {
-    patch(key, { status: 'error', error: errorMessage(e) });
+    if (isCurrent()) patch(key, { status: 'error', error: errorMessage(e) });
   }
 }
 
@@ -167,15 +175,24 @@ export async function scanBytes(
   previous?: Previous | (() => Previous | undefined),
   /** false → a newer scan of this document started meanwhile; drop this result */
   isCurrent: () => boolean = () => true,
+  /** Latest settings during an initial scan, which may be waiting for OCR. */
+  latestContext?: () => ScanContext,
 ): Promise<void> {
   try {
     await yieldToUi();
     if (!isCurrent()) return;
-    const onProgress = progressText((text) => isCurrent() && patch(key, { progress: text }));
+    const onProgress = progressText((text) => isCurrent() && patch(key, { progress: text }), 150, true);
     const checkpoint = workCheckpoint(() => {
       if (!isCurrent()) throw new DOMException('Scan superseded', 'AbortError');
     });
-    const result = await scanWithName(format, bytes, { ...ctx, onProgress, checkpoint });
+    let result = await scanWithName(format, bytes, { ...ctx, onProgress, checkpoint });
+    let rules = ctx.rules;
+    let latest = latestContext?.();
+    while (latest && latest.rules !== rules && isCurrent()) {
+      rules = latest.rules;
+      result = await scanWithName(format, bytes, { ...latest, fileName: ctx.fileName, regions: ctx.regions, ocr: result.ocr, onProgress, checkpoint });
+      latest = latestContext?.();
+    }
     if (!isCurrent()) return;
     const prev = typeof previous === 'function' ? previous() : previous;
     patch(key, { status: 'ready', rescanning: false, progress: undefined, result, selected: initialSelection(result, prev), output: undefined, error: undefined });

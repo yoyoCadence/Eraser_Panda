@@ -1,5 +1,6 @@
 import type { ImageDecoder, PixelCodec, Pixels } from '../core/image';
 import { openForPreview } from '../formats/pdf/render';
+import { recognizeImage } from '../ocr';
 
 /** Decode JPEG / PNG / GIF / WebP / BMP with the browser, downscaled to at most 256 px (enough for hashing + thumbs). */
 export const browserDecode: ImageDecoder = async (bytes, mime) => {
@@ -100,11 +101,12 @@ export const browserPixels: PixelCodec = {
   },
 };
 
-/** PNG bytes of RGBA pixels (input for OCR), via the browser's encoder. */
-export async function encodePng(p: Pixels): Promise<Uint8Array | null> {
+/** Encode page pixels as PNG for the local OCR worker. */
+export async function recognizeScanImage(p: Pixels) {
   const g = canvasOf(p.w, p.h);
-  if (!g) return null;
+  if (!g) throw new Error('Could not create an OCR canvas');
   g.putImageData(new ImageData(new Uint8ClampedArray(p.data), p.w, p.h), 0, 0);
   const blob = await new Promise<Blob | null>((r) => g.canvas.toBlob(r, 'image/png'));
-  return blob ? new Uint8Array(await blob.arrayBuffer()) : null;
+  if (!blob) throw new Error('Could not encode the scan image for OCR');
+  return recognizeImage(new Uint8Array(await blob.arrayBuffer()), 'image/png');
 }

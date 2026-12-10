@@ -1,14 +1,15 @@
-/* E2E for the OCR edition (dist-ocr/index.html): Tesseract runs offline in the page, finds labels on a scan that has
- * no text layer, and the clean erases them from the image. Run: npm run build:ocr && npm run e2e:ocr */
+/* E2E for automatic OCR in the single HTML build: npm run build && npm run e2e:ocr. */
 const { chromium } = require('playwright');
+const { PDFDocument } = require('pdf-lib');
 const path = require('path');
 const fs = require('fs');
+const { pathToFileURL } = require('node:url');
 
 const root = path.resolve(__dirname, '..');
-const html = path.join(root, 'dist-ocr', 'index.html');
+const html = process.argv[2] ? path.resolve(process.argv[2]) : path.join(root, 'dist', 'index.html');
 const fixture = path.join(root, 'tests', 'fixtures', 'scanned_noocr.pdf');
 if (!fs.existsSync(html)) {
-  console.error('dist-ocr/index.html missing — run `npm run build:ocr` first');
+  console.error(`Missing ${html} — run npm run build or npm run release first`);
   process.exit(1);
 }
 const results = [];
@@ -27,16 +28,19 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
   const csp = /http-equiv="Content-Security-Policy"\s+content="([^"]+)"/.exec(source)?.[1] ?? '';
   check('CSP allows WebAssembly (and only that more)', csp.includes("'wasm-unsafe-eval'") && csp.includes("connect-src 'none'") && !/https?:/.test(csp), csp);
 
-  await page.goto('file://' + html);
-  await page.getByTestId('file-input').setInputFiles(fixture);
-  await page.getByTestId('findings-panel').waitFor();
-  await page.getByTestId('ocr-bar').waitFor();
-  check('offers OCR for the page without a text layer', (await page.getByTestId('ocr-bar').innerText()).includes('第 1 頁'));
+  await page.goto(pathToFileURL(html).href);
+  check('single HTML opens as Eraser Panda', await page.title() === 'Eraser Panda' && await page.getByTestId('dropzone').isVisible());
 
+  const mixed = await PDFDocument.load(fs.readFileSync(fixture));
+  mixed.addPage().drawText('SECRET');
   const t0 = Date.now();
-  await page.getByTestId('ocr-run').click();
-  await page.waitForSelector('[data-testid=busy-overlay]', { state: 'detached', timeout: 120000 });
-  await page.waitForFunction(() => document.querySelector('[data-testid=findings-panel]')?.textContent?.includes('掃描影像（OCR）'), null, { timeout: 60000 });
+  await page.getByTestId('file-input').setInputFiles({
+    name: 'mixed.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await mixed.save()),
+  });
+  const progress = page.getByTestId('scan-progress').filter({ hasText: '辨識掃描頁（OCR） 1 / 1' });
+  await progress.waitFor();
+  await page.getByTestId('findings-panel').waitFor({ timeout: 60000 });
+  check('OCR runs automatically only for the image page', await page.locator('[data-finding-id^="ocr:p1:"]').count() > 0 && await page.locator('[data-finding-id^="ocr:p2:"]').count() === 0);
   const classification = page.getByTestId('classification-dialog');
   await classification.waitFor();
   check('new OCR classification findings show the notice and start checked', await page.locator('[data-requires-review="true"]').count() > 0 && await page.locator('[data-requires-review="true"] input:not(:checked)').count() === 0);
@@ -44,7 +48,7 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
   const panel = await page.getByTestId('findings-panel').innerText();
   check('OCR finds the English label', panel.includes('CONFIDENTIAL'), `${Date.now() - t0} ms`);
   check('OCR finds the Chinese label', panel.includes('機密'), panel.slice(0, 300));
-  check('OCR is not offered again for the same page', (await page.getByTestId('ocr-bar').count()) === 0);
+  check('finds the label in the digital page through its text layer', await page.locator('[data-finding-id^="p2:"]').filter({ hasText: 'SECRET' }).count() > 0 || /SECRET.*第 2 頁/s.test(panel));
 
   /** fraction of dark pixels in a normalised rect of page 1's canvas */
   const darkness = (r) =>

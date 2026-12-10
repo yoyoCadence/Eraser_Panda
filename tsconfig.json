@@ -20,12 +20,7 @@
     "types": [
       "vite/client"
     ],
-    "noEmit": true,
-    "paths": {
-      "@ocr-impl": [
-        "./src/ocr/impl.ts"
-      ]
-    }
+    "noEmit": true
   },
   "include": [
     "src",
