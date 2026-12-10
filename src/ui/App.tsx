@@ -34,6 +34,8 @@ export function App() {
   const [busy, setBusy] = useState<Busy | null>(null);
   const [busySteps, setBusySteps] = useState<readonly string[]>(CLEAN_STEPS);
   const [exportResult, setExportResult] = useState<{ message: string; endedAt: Date; elapsedMs: number; completed: boolean } | null>(null);
+  /** Export paused until the user has seen the classification notice for these documents. */
+  const [reviewGate, setReviewGate] = useState<{ keys: string[]; exportKey?: string } | null>(null);
   const exportJob = useRef<AbortController | null>(null);
   const downloadNames = useRef(new Set<string>());
   const ocrRunning = useRef(false);
@@ -180,13 +182,14 @@ export function App() {
     [patch],
   );
 
-  const runExport = useCallback(async (key?: string) => {
+  const runExport = useCallback(async (key?: string, reviewed = false) => {
     if (exportJob.current || ocrRunning.current) return;
     const targets = docsRef.current.filter((d) => (key === undefined || d.key === key) && (d.status === 'ready' || d.status === 'done') && d.result);
     if (!targets.length || targets.some((d) => d.rescanning)) return;
-    const needsReview = targets.find((d) => unreviewedWarnings(d).length > 0);
-    if (needsReview) {
-      setActiveKey(needsReview.key);
+    // classification markings are pre-selected; every document's notice is shown once (one dialog for a batch) before export
+    const needsReview = targets.filter((d) => unreviewedWarnings(d).length > 0);
+    if (needsReview.length && !reviewed) {
+      setReviewGate({ keys: needsReview.map((d) => d.key), exportKey: key });
       return;
     }
 
@@ -270,7 +273,12 @@ export function App() {
 
   const active = docs.find((d) => d.key === activeKey) ?? null;
   const pendingWarnings = unreviewedWarnings(active);
-  const showWarning = pendingWarnings.length > 0;
+  const gateDocs = reviewGate ? docs.filter((d) => reviewGate.keys.includes(d.key)) : [];
+  const showWarning = pendingWarnings.length > 0 || gateDocs.length > 0;
+  /** The notice has been seen: rescans prompt only for markings found later. */
+  const markReviewed = (list: DocState[]) => {
+    for (const d of list) patch(d.key, { reviewedWarnings: new Set([...(d.reviewedWarnings ?? []), ...unreviewedWarnings(d).map((f) => f.id)]) });
+  };
   useEffect(() => {
     const dialog = warningRef.current;
     if (showWarning && dialog && !dialog.open) dialog.showModal();
@@ -419,17 +427,55 @@ export function App() {
         onCancel={(e) => e.preventDefault()}
         data-testid="classification-dialog"
       >
-        <form onSubmit={(e) => {
-          e.preventDefault();
-          if (active) patch(active.key, { reviewedWarnings: new Set([...(active.reviewedWarnings ?? []), ...pendingWarnings.map((f) => f.id)]) });
-        }}>
-          <h2 id="classification-title">本檔案含有分級警語或標記</h2>
-          <p>{active?.name} 有 {pendingWarnings.length} 項需要確認。基於安全考量，這些項目預設保留。</p>
-          <p>按「確定」後可繼續操作。請依公司文件分級與 DLP 規範確認後，再逐項選取需要處理的項目。</p>
-          <div class="dialog-actions">
-            <button type="submit" class="primary" data-testid="classification-ok">確定</button>
-          </div>
-        </form>
+        {gateDocs.length > 0 ? (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const gate = reviewGate!;
+              markReviewed(gateDocs);
+              setReviewGate(null);
+              void runExport(gate.exportKey, true);
+            }}
+          >
+            <h2 id="classification-title">{gateDocs.length > 1 ? `${gateDocs.length} 個檔案` : '本檔案'}含有分級警語或標記</h2>
+            <ul class="small gate-files" data-testid="classification-files">
+              {gateDocs.map((d) => (
+                <li key={d.key}>
+                  {d.name}：{unreviewedWarnings(d).length} 項
+                </li>
+              ))}
+            </ul>
+            <p>這些項目<b>已預設勾選清除</b>。請確定檔案內容沒有敏感資訊、可以清除這些標記。</p>
+            <div class="dialog-actions">
+              <button
+                type="button"
+                data-testid="classification-back"
+                onClick={() => {
+                  markReviewed(gateDocs);
+                  setActiveKey(gateDocs[0]!.key);
+                  setReviewGate(null);
+                }}
+              >
+                返回檢查
+              </button>
+              <button type="submit" class="primary" data-testid="classification-ok">確定清除</button>
+            </div>
+          </form>
+        ) : (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (active) markReviewed([active]);
+            }}
+          >
+            <h2 id="classification-title">本檔案含有分級警語或標記</h2>
+            <p>{active?.name} 有 {pendingWarnings.length} 項分級警語或標記，<b>已預設勾選清除</b>。</p>
+            <p>請確定檔案內容沒有敏感資訊、可以清除這些標記。若有要保留的項目，按「確定」後取消勾選即可。</p>
+            <div class="dialog-actions">
+              <button type="submit" class="primary" data-testid="classification-ok">確定</button>
+            </div>
+          </form>
+        )}
       </dialog>
 
       <dialog

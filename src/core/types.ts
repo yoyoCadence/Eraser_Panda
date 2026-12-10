@@ -81,7 +81,7 @@ export interface Finding {
   removable: boolean;
   /** Pre-checked in the UI. */
   defaultSelected: boolean;
-  /** An identified classification marking that must begin unselected and be reviewed manually. */
+  /** A classification marking: pre-selected like any other finding, but the user is told about it before export. */
   requiresReview?: boolean;
   /** Extra explanation shown to the user. */
   note?: string;

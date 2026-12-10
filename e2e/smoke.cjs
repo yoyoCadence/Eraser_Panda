@@ -51,9 +51,6 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
   const acknowledgeWarnings = async () => {
     if (await page.locator('[data-requires-review="true"]').count()) await page.getByTestId('classification-ok').click();
   };
-  const selectReviewedWarnings = async () => {
-    for (const box of await reviewCheckboxes().all()) await box.check();
-  };
   if (shots) await page.screenshot({ path: path.join(shots, '1-landing.png') });
 
   // ---- folder picker: supported files only; lock / hidden / unsupported files are skipped with a notice ----
@@ -86,10 +83,20 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
   if (shots) await page.screenshot({ path: path.join(shots, '9-classification.png') });
   await page.keyboard.press('Escape');
   check('classification prompt requires confirmation', await classification.isVisible());
-  check('classification items start unchecked', await reviewCheckboxes().count() > 0 && await page.locator('[data-requires-review="true"] input:checked').count() === 0);
+  check('classification prompt says the items are pre-selected for removal', (await classification.innerText()).includes('已預設勾選清除'));
+  const reviewUnchecked = () => page.locator('[data-requires-review="true"] input:not(:checked)').count();
+  check('classification items start checked', await reviewCheckboxes().count() > 0 && await reviewUnchecked() === 0);
   await acknowledgeWarnings();
-  await page.getByRole('button', { name: '全選其他項目', exact: true }).click();
-  check('acknowledgement and selecting other findings leave classification items unchecked', await page.locator('[data-requires-review="true"] input:checked').count() === 0);
+  // no special cases: 全選 and the group checkbox cover classification items like any other finding
+  await page.getByRole('button', { name: '全不選', exact: true }).click();
+  await page.getByRole('button', { name: '全選', exact: true }).click();
+  check('select all includes classification items', await reviewUnchecked() === 0);
+  const reviewGroup = page.locator('details.group', { has: page.locator('[data-requires-review="true"]') }).first();
+  const groupBox = reviewGroup.locator('summary input[type=checkbox]');
+  await groupBox.uncheck();
+  check('group checkbox clears classification items', await reviewGroup.locator('[data-requires-review="true"] input:checked').count() === 0);
+  await groupBox.check();
+  check('group checkbox selects classification items', await reviewGroup.locator('[data-requires-review="true"] input:not(:checked)').count() === 0);
   const panelText = await page.getByTestId('findings-panel').innerText();
   check('lists header label', panelText.includes('頁首 1'));
   check('lists Purview label metadata', panelText.includes('敏感度標籤「Confidential」'));
@@ -102,7 +109,6 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
   if (shots) await page.screenshot({ path: path.join(shots, '2-findings.png'), fullPage: true });
 
   // ---- mark one exception (the header label), then clean ----
-  await selectReviewedWarnings();
   const headerRow = page.locator('[data-group="hf"] li', { hasText: '頁首 1' }).first();
   await headerRow.locator('input[type=checkbox]').uncheck();
   await page.getByTestId('clean-one').click();
@@ -154,13 +160,47 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
   const zip = unzipSync(new Uint8Array(fs.readFileSync(await zipDl.path())));
   check('ZIP contains both cleaned files', Object.keys(zip).sort().join(',') === 'sample_clean.docx,sample_clean.pptx', Object.keys(zip).join(','));
 
+  // ---- batch: files never opened get ONE combined classification notice before export ----
+  const settled = () => page.waitForFunction(() => ![...document.querySelectorAll('.filelist li')].some((li) => /reading|scanning/.test(li.className)));
+  await page.getByTestId('file-input').setInputFiles([
+    { name: 'memo_a.txt', mimeType: 'text/plain', buffer: Buffer.from('Confidential memo\n') },
+    { name: 'memo_b.txt', mimeType: 'text/plain', buffer: Buffer.from('Internal Use Only\n') },
+  ]);
+  await page.locator('.filelist li', { hasText: 'memo_b.txt' }).waitFor();
+  await settled();
+  let gateDownload = false;
+  const onGateDl = () => (gateDownload = true);
+  page.on('download', onGateDl);
+  await page.getByTestId('clean-all').click();
+  await classification.waitFor();
+  const gateFiles = await page.getByTestId('classification-files').innerText();
+  check('batch notice lists every unopened file with markings (and only those)', gateFiles.includes('memo_a.txt') && gateFiles.includes('memo_b.txt') && !gateFiles.includes('sample'), gateFiles);
+  check('batch notice says the items are pre-selected for removal', (await classification.innerText()).includes('已預設勾選清除'));
+  await page.getByTestId('classification-back').click();
+  await classification.waitFor({ state: 'hidden' });
+  await page.waitForTimeout(300);
+  page.off('download', onGateDl);
+  check('返回檢查 downloads nothing and opens the first listed file', !gateDownload && (await page.locator('.filelist li.active').innerText()).includes('memo_a.txt'));
+  check('the opened file does not ask again', !(await classification.isVisible()));
+  await page.getByTestId('file-input').setInputFiles([{ name: 'memo_c.txt', mimeType: 'text/plain', buffer: Buffer.from('Confidential\n') }]);
+  await page.locator('.filelist li', { hasText: 'memo_c.txt' }).waitFor();
+  await settled();
+  await page.getByTestId('clean-all').click();
+  await classification.waitFor();
+  const gateFiles2 = await page.getByTestId('classification-files').innerText();
+  check('second batch notice lists only the file not yet seen', gateFiles2.includes('memo_c.txt') && !gateFiles2.includes('memo_a.txt'), gateFiles2);
+  const [gateZipDl] = await Promise.all([page.waitForEvent('download'), page.getByTestId('classification-ok').click()]);
+  const gateZip = unzipSync(new Uint8Array(fs.readFileSync(await gateZipDl.path())));
+  const memos = ['memo_a_clean.txt', 'memo_b_clean.txt', 'memo_c_clean.txt'];
+  check('確定清除 continues the export with the markings removed', memos.every((n) => gateZip[n] && !/Confidential|Internal Use Only/.test(strFromU8(gateZip[n]))), Object.keys(gateZip).join(','));
+  for (const n of ['memo_a.txt', 'memo_b.txt', 'memo_c.txt']) await page.locator('.filelist li', { hasText: n }).locator('.file-x').click();
+
   // ---- PDF: metadata/annotation findings, rendered preview, locate, clean ----
   await page.getByTestId('file-input').setInputFiles(path.join(fixtures, 'office.pdf'));
   await page.locator('.filelist li', { hasText: 'office.pdf' }).locator('.file-btn').click();
   await page.getByTestId('findings-panel').waitFor();
   await page.waitForFunction(() => document.querySelector('[data-testid=findings-panel]')?.textContent?.includes('圖章'));
   await acknowledgeWarnings();
-  await selectReviewedWarnings();
   const canvas = page.locator('[data-testid=pdf-preview] canvas').first();
   await canvas.waitFor({ timeout: 15000 });
   const painted = await canvas.evaluate((c) => {
@@ -321,8 +361,7 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
     await page.locator('.filelist li', { hasText: f }).locator('.file-btn').click();
     await page.getByTestId('findings-panel').waitFor();
     await acknowledgeWarnings();
-    await selectReviewedWarnings();
-    await freshCanvas();
+      await freshCanvas();
     const before = { label: await darkness(LABEL), body: await darkness(BODY), frame: await darkness(FRAME) };
     check(`${f}: scan renders in the preview`, before.label > 0.02 && before.body > 0.02, JSON.stringify(before));
     if (f === 'scanned_jpeg.pdf') {
@@ -446,8 +485,7 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
   await page.locator('.filelist li', { hasText: 'ACME_Confidential_notes.txt' }).locator('.file-btn').click();
   await page.getByTestId('findings-panel').waitFor();
   await acknowledgeWarnings();
-  check('acknowledging a file with only classification findings leaves export disabled', await page.getByTestId('clean-one').isDisabled());
-  await selectReviewedWarnings();
+  check('a file with only classification findings is ready to export after the notice', await page.getByTestId('clean-one').isEnabled());
   check('file name label listed', (await page.getByTestId('findings-panel').innerText()).includes('檔案名稱'));
   const [nameDl] = await Promise.all([page.waitForEvent('download'), page.getByTestId('clean-one').click()]);
   check('download name drops the label', nameDl.suggestedFilename() === 'ACME_notes_clean.txt', nameDl.suggestedFilename());
