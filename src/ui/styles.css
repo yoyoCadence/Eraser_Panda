@@ -1204,6 +1204,14 @@ dialog.confirm p {
   margin: 0;
 }
 
+.gate-files {
+  margin: 0;
+  padding-left: 1.2em;
+  max-height: 10em;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
 .appfoot {
   padding: 12px 20px 20px;
   text-align: center;

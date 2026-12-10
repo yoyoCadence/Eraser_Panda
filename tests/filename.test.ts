@@ -4,7 +4,7 @@ import { cutName, outputFileName, scanFileName } from '../src/core/fileName';
 import { DEFAULT_RULES } from '../src/core/rules';
 import { sanitizeSettings } from '../src/core/settings';
 import { pdfHandler } from '../src/formats/pdf/handler';
-import { cleanDoc, initialSelection, scanWithName, type DocState } from '../src/ui/engine';
+import { cleanDoc, initialSelection, scanWithName, unreviewedWarnings, type DocState } from '../src/ui/engine';
 
 const rules = [...DEFAULT_RULES];
 
@@ -45,8 +45,10 @@ describe('labels in the file name', () => {
     const bytes = new TextEncoder().encode('Budget - Confidential\n');
     const result = await scanWithName('text', bytes, { ...ctx, fileName: name });
     expect(result.findings.map((f) => f.where)).toContain('檔案名稱');
-    expect(initialSelection(result).size).toBe(0);
-    const selected = new Set(result.findings.map((f) => f.id));
+    // classification labels are pre-selected for removal like everything else; they only carry the notice flag
+    const selected = initialSelection(result);
+    expect([...selected].sort()).toEqual(result.findings.filter((f) => f.removable).map((f) => f.id).sort());
+    expect(result.findings.every((f) => f.requiresReview)).toBe(true);
     const doc: DocState = { key: 'k', name, size: bytes.length, status: 'ready', bytes, format: 'text', result, selected, regions: [] };
     const out = await cleanDoc(doc, ctx);
     expect(out.name).toBe('report_clean.txt');
@@ -78,5 +80,19 @@ describe('PDF page thumbnails', () => {
     expect(after.getPages().some((p) => p.node.get(PDFName.of('Thumb')))).toBe(false);
     expect(Buffer.from(out).toString('latin1')).not.toMatch(/\/Width 10/); // the thumbnail images were garbage-collected
     expect((await pdfHandler.scan(out, { rules })).findings.some((f) => f.id === 'pages#thumb')).toBe(false);
+  });
+
+  it('the classification notice lists each pre-selected marking once', async () => {
+    const name = 'Confidential_report.txt';
+    const bytes = new TextEncoder().encode('Budget - Confidential\n');
+    const result = await scanWithName('text', bytes, { rules, fileName: name });
+    const doc: DocState = { key: 'k', name, size: bytes.length, status: 'ready', bytes, format: 'text', result, selected: initialSelection(result), regions: [] };
+    const pending = unreviewedWarnings(doc);
+    expect(pending.length).toBe(result.findings.filter((f) => f.removable).length);
+    expect(pending.length).toBeGreaterThan(0);
+    // seen once → not shown again; report-only hits are never "selected for removal", so never in the notice
+    expect(unreviewedWarnings({ ...doc, reviewedWarnings: new Set(pending.map((f) => f.id)) })).toEqual([]);
+    const reportOnly = { ...result, findings: result.findings.map((f) => ({ ...f, removable: false })) };
+    expect(unreviewedWarnings({ ...doc, result: reportOnly })).toEqual([]);
   });
 });

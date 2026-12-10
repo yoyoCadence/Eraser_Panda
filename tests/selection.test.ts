@@ -1,8 +1,9 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_RULES } from '../src/core/rules';
 import type { Finding, ScanResult } from '../src/core/types';
 import { textHandler } from '../src/formats/text/handler';
-import { initialSelection, progressText, scanBytes, type DocState } from '../src/ui/engine';
+import { initialSelection, progressText, scanBytes, scanWithName, type DocState } from '../src/ui/engine';
 
 const f = (id: string, extra: Partial<Finding> = {}): Finding => ({
   id,
@@ -64,5 +65,17 @@ describe('progress text', () => {
     const all = progressText((t) => void shown.push(t), 0);
     for (let i = 0; i <= 3; i++) await all('清除掃描影像', i, 3);
     expect(shown).toEqual(['清除掃描影像 0 / 3', '清除掃描影像 1 / 3', '清除掃描影像 2 / 3', '清除掃描影像 3 / 3']);
+  });
+});
+
+describe('classification markings are pre-selected', () => {
+  it.each(['office.pdf', 'sample.docx', 'sample.pptx'])('%s: every removable marking starts selected and carries the notice flag', async (name) => {
+    const format = name.endsWith('.pdf') ? 'pdf' : name.endsWith('.docx') ? 'docx' : 'pptx';
+    const bytes = new Uint8Array(readFileSync(`tests/fixtures/${name}`));
+    const result = await scanWithName(format, bytes, { rules: [...DEFAULT_RULES], fileName: name });
+    const marks = result.findings.filter((x) => x.requiresReview && x.removable);
+    expect(marks.length).toBeGreaterThan(0);
+    const selected = initialSelection(result);
+    expect(marks.filter((x) => !selected.has(x.id)).map((x) => x.id)).toEqual([]);
   });
 });

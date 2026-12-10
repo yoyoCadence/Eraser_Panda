@@ -165,8 +165,8 @@ export function FindingsPanel({ doc, onSelect, onRegions, ocrAvailable, operatio
             <button type="button" class="primary" disabled={operationRunning || !!doc.rescanning || selectedCount === 0} onClick={onClean} data-testid="clean-one">
               🧹 清除 {selectedCount} 項並下載
             </button>
-            <button type="button" onClick={() => set(removable.filter((f) => !f.requiresReview).map((f) => f.id), true)} disabled={busy}>
-              {removable.some((f) => f.requiresReview) ? '全選其他項目' : '全選'}
+            <button type="button" onClick={() => set(removable.map((f) => f.id), true)} disabled={busy}>
+              全選
             </button>
             <button type="button" onClick={() => set(removable.map((f) => f.id), false)} disabled={busy}>
               全不選
@@ -538,7 +538,7 @@ function FindingRow({ f, checked, disabled, focused, onToggle, onLocate }: RowPr
       </label>
       {(f.note || (f.removable && !checked)) && (
         <p class="note">
-          {f.removable && !checked && <span class="tag keep">{f.requiresReview ? '預設保留・請手動確認' : '例外・保留'}</span>}
+          {f.removable && !checked && <span class="tag keep">例外・保留</span>}
           {f.confidence === 'high' && f.removable && <span class="tag high">高信心</span>}
           {f.confidence === 'low' && f.removable && <span class="tag low">請確認</span>}
           {f.note}

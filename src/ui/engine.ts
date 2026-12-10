@@ -101,14 +101,15 @@ export async function scanWithName(format: FormatId, bytes: Uint8Array, ctx: Sca
   const labelRules = new Set(ctx.rules.filter((r) => r.category === 'label').map((r) => r.id));
   const findings = [...scanFileName(ctx.fileName, ctx.rules), ...result.findings].map((f) =>
     f.requiresReview || f.location === 'label' || (f.ruleId && labelRules.has(f.ruleId))
-      ? { ...f, defaultSelected: false, requiresReview: true }
+      ? { ...f, requiresReview: true }
       : f,
   );
   return { ...result, findings };
 }
 
+/** Pre-selected classification markings whose notice this document has not shown yet (report-only hits are not "selected for removal"). */
 export function unreviewedWarnings(doc: DocState | null) {
-  return doc?.result?.findings.filter((f) => f.requiresReview && !doc.reviewedWarnings?.has(f.id)) ?? [];
+  return doc?.result?.findings.filter((f) => f.requiresReview && f.removable && !doc.reviewedWarnings?.has(f.id)) ?? [];
 }
 
 /** The scan context for one document: shared settings + this file's name and regions. */
