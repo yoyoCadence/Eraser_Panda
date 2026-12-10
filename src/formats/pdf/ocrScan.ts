@@ -1,23 +1,20 @@
 import { PDFRawStream, type PDFDocument } from 'pdf-lib';
 import type { Candidate } from '../../core/candidates';
-import type { PixelCodec, Pixels } from '../../core/image';
+import type { PixelCodec } from '../../core/image';
 import type { CompiledRules } from '../../core/matcher';
 import { matchSegments, type Segment } from '../../core/segments';
-import type { LocationKind, NormRect } from '../../core/types';
+import type { LocationKind, NormRect, ScanContext } from '../../core/types';
 import type { OcrPages, OcrWord } from '../../ocr/types';
 
 type OcrWordBox = OcrWord['box'];
 import { apply, type ImagePlacement, type InterpretResult, type Matrix } from './content/interpret';
-import { interpretAll } from './content/textScan';
-import { denormRect, loadPdf, normRect } from './pdfdoc';
+import { denormRect, normRect } from './pdfdoc';
 import { erasable, loadPixels, type PixelJob, type Poly } from './pixels';
 
 /**
  * OCR on scanned pages that have NO text layer (pages with one are already handled through it).
  *
- * The OCR itself runs in the UI (OCR edition only); its words are stored with the document (`ScanContext.ocr`), so a
- * scan, the clean and the verification all see the same words. Here those words are matched like any other text and
- * each hit becomes a finding that erases the word's box from the page image (pixel-level, see pixels.ts).
+ * The scan stores recognised words with the document so matching, removal and verification use the same boxes.
  */
 
 function matrixOf(p: ImagePlacement): Matrix {
@@ -40,50 +37,56 @@ export function ocrCandidatesPages(doc: PDFDocument, res: InterpretResult, codec
   return [...pages].sort((a, b) => a - b);
 }
 
-export interface OcrTarget {
-  page: number;
-  pixels: Pixels;
-  /** a box in image pixels (row 0 at the top) → rectangle normalised to the displayed page */
-  toRect(b: { x0: number; y0: number; x1: number; y1: number }): NormRect;
-}
-
 /** The image OCR reads on a page: its largest erasable image drawn by the page itself. */
 function pageImage(doc: PDFDocument, res: InterpretResult, page: number, erasableFn: (p: ImagePlacement) => boolean): ImagePlacement | undefined {
   return res.images.filter((i) => i.page === page && i.src.kind === 'page' && i.ref && erasableFn(i)).sort((a, b) => quadArea(doc, b) - quadArea(doc, a))[0];
 }
 
-/**
- * The page images OCR should read, decoded at full resolution — ONE AT A TIME (a 300-dpi A4 scan is ~35 MB of
- * pixels; decoding a 100-page document up front would hold gigabytes): consume with `for await` and let each page's
- * pixels go before the next is decoded.
- */
-export async function* ocrTargets(bytes: Uint8Array, pages: readonly number[], codec?: PixelCodec): AsyncGenerator<OcrTarget> {
-  const doc = await loadPdf(bytes);
-  const res = interpretAll(doc);
-  for (const page of pages) {
-    const im = pageImage(doc, res, page, (p) => erasable(doc, p, codec));
-    const s = im && doc.context.lookup(im.ref!);
-    if (!im || !(s instanceof PDFRawStream)) continue;
-    const loaded = await loadPixels(doc, s, codec);
+/** Decode and recognise one scan image at a time. Missing entries indicate pages we couldn't read. */
+export async function recognizeScanPages(
+  doc: PDFDocument,
+  res: InterpretResult,
+  pages: readonly number[],
+  recognize: NonNullable<ScanContext['recognizeOcr']>,
+  ctx: Pick<ScanContext, 'pixels' | 'onProgress' | 'checkpoint'>,
+): Promise<OcrPages> {
+  const ocr: OcrPages = {};
+  for (const [index, page] of pages.entries()) {
+    await ctx.checkpoint?.();
+    await ctx.onProgress?.('辨識掃描頁（OCR）', index + 1, pages.length);
+    const im = pageImage(doc, res, page, (p) => erasable(doc, p, ctx.pixels));
+    if (!im) continue;
+    const stream = doc.context.lookup(im.ref!);
+    if (!(stream instanceof PDFRawStream)) continue;
+
+    const loaded = await loadPixels(doc, stream, ctx.pixels).catch(() => null);
     if (!loaded) continue;
+    await ctx.checkpoint?.();
     const { px } = loaded;
+    let lines;
+    try {
+      lines = await recognize(px);
+    } catch {
+      // A failed worker can leave the rest of the scan unreadable. Keep the pages already recognised.
+      break;
+    }
+    await ctx.checkpoint?.();
     const m = matrixOf(im);
-    yield {
-      page,
-      pixels: px,
-      toRect: (b) => {
-        const pts = [
-          [b.x0, b.y0],
-          [b.x1, b.y0],
-          [b.x1, b.y1],
-          [b.x0, b.y1],
-        ].map(([x, y]) => apply(m, x! / px.w, 1 - y! / px.h));
-        const xs = pts.map((q) => q[0]);
-        const ys = pts.map((q) => q[1]);
-        return normRect(doc, page - 1, [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]);
-      },
-    };
+    ocr[page] = lines.map(({ words }) => ({
+      words: words.filter(({ text }) => text.trim()).map(({ text, conf, bbox }) => {
+        const box = { x0: bbox.x0 / px.w, y0: bbox.y0 / px.h, x1: bbox.x1 / px.w, y1: bbox.y1 / px.h };
+        const points = [
+          apply(m, box.x0, 1 - box.y0), apply(m, box.x1, 1 - box.y0),
+          apply(m, box.x1, 1 - box.y1), apply(m, box.x0, 1 - box.y1),
+        ];
+        const xs = points.map(([x]) => x);
+        const ys = points.map(([, y]) => y);
+        const rect = normRect(doc, page - 1, [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]);
+        return { text, conf, box, rect };
+      }),
+    }));
   }
+  return ocr;
 }
 
 const union = (rs: NormRect[]): NormRect => {

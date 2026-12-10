@@ -1,0 +1,3 @@
+# Keep the published bytes and their checksum identical across checkouts.
+release/EraserPanda.html binary
+release/EraserPanda.html.sha256 text eol=lf

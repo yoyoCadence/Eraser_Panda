@@ -9,8 +9,6 @@ export interface Busy {
   step: number;
   /** finer progress inside the current step, e.g. "清除掃描影像 12 / 87" */
   detail?: string;
-  /** heading (default: cleaning) */
-  title?: string;
   /** Monotonic start time for the whole export, shared across files. */
   startedAt?: number;
   cancelling?: boolean;
@@ -37,7 +35,7 @@ export function BusyOverlay({ busy, steps, onCancel }: { busy: Busy; steps: read
         <div class="busy-text">
           <div class="busy-heading">
             <b role="status">
-              {busy.cancelling ? '正在取消匯出…' : busy.title ?? '正在清除'}
+              {busy.cancelling ? '正在取消匯出…' : '正在清除'}
               {busy.total > 1 ? `（第 ${busy.index} / ${busy.total} 個檔案）` : ''}
             </b>
             {startedAt !== undefined && <span class="busy-clock" role="timer" aria-label="已經過時間" data-testid="export-elapsed">{formatElapsed(now - startedAt)}</span>}
@@ -59,7 +57,7 @@ export function BusyOverlay({ busy, steps, onCancel }: { busy: Busy; steps: read
           <div class="busy-bar" aria-hidden="true">
             <span style={{ width: `${Math.round(done * 100)}%` }} />
           </div>
-          <span class="muted small">{onCancel ? '本次使用開始時的選取。新增框選會留到下次匯出。' : '大型檔案可能需要數十秒，請勿關閉頁面。'}</span>
+          <span class="muted small">本次使用開始時的選取。新增框選會留到下次匯出。</span>
         </div>
         {onCancel && <button type="button" disabled={busy.cancelling} onClick={onCancel} data-testid="cancel-export">取消匯出</button>}
       </div>

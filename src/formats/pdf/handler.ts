@@ -9,10 +9,10 @@ import { loadPdf, normRect, savePdf } from './pdfdoc';
 import { erasable, inkInside, runPixelJobs } from './pixels';
 import { scanRegions } from './regions';
 import { scanStamps } from './stamps';
-import { ocrCandidatesPages, ocrFindings } from './ocrScan';
+import { ocrCandidatesPages, ocrFindings, recognizeScanPages } from './ocrScan';
 import { scanAnnotations, scanAttachments, scanFormFields, scanOutlines, scanStructTree } from './structure';
 
-async function collect(bytes: Uint8Array, ctx: ScanContext) {
+async function collect(bytes: Uint8Array, ctx: ScanContext, recognize?: ScanContext['recognizeOcr']) {
   const doc = await loadPdf(bytes);
   const compiled = compileRules(ctx.rules);
   const meta = scanPdfMetadata(doc, compiled);
@@ -21,14 +21,16 @@ async function collect(bytes: Uint8Array, ctx: ScanContext) {
   const attachments = scanAttachments(doc);
   const canErase = (p: import('./content/interpret').ImagePlacement) => erasable(doc, p, ctx.pixels);
   const text = await scanPageText(doc, compiled, !!ctx.regions?.length, canErase, ctx.checkpoint);
+  const ocrPages = ocrCandidatesPages(doc, text.result, ctx.pixels);
+  const recognized = ctx.ocr ?? (recognize && ocrPages.length ? await recognizeScanPages(doc, text.result, ocrPages, recognize, ctx) : undefined);
   const images = await scanPdfImages(doc, text, ctx);
   const progress = async (label: string, done: number, total: number) => {
     await ctx.checkpoint?.();
     await ctx.onProgress?.(label, done, total);
   };
   const stamps = await scanStamps(doc, text.result, text.pixelJobs, ctx.pixels, bytes, (done, total) => progress('尋找彩色印章', done, total));
-  const ocr = ctx.ocr
-    ? await ocrFindings(doc, text.result, ctx.ocr, compiled, text.pixelJobs, {
+  const ocr = recognized
+    ? await ocrFindings(doc, text.result, recognized, compiled, text.pixelJobs, {
         erasable: canErase,
         ink: ctx.verify ? (p, polys) => inkInside(doc, p, polys, ctx.pixels) : undefined,
       })
@@ -41,15 +43,23 @@ async function collect(bytes: Uint8Array, ctx: ScanContext) {
   const candidates: Candidate[] = [...regions.candidates, ...text.candidates, ...ocr, ...images, ...stamps, ...unitCandidates(units, compiled), ...meta.candidates, ...scanAnnotations(doc, compiled), ...attachments.candidates];
   const warnings: string[] = [...form.warnings];
   if (text.undecodable > 0) warnings.push(`有 ${text.undecodable} 個字元因字型缺少字元對照表（ToUnicode）而無法辨識，這些文字無法被偵測。`);
-  if (!text.result.runs.length && doc.getPageCount() > 0) warnings.push('頁面上沒有可辨識的文字（可能是掃描影像或文字已轉為外框），只能處理 metadata 與註解。');
+  if (!text.result.runs.length && !ocrPages.length && doc.getPageCount() > 0) warnings.push('頁面上沒有可辨識的文字（可能是掃描影像或文字已轉為外框）。可在預覽中框選要清除的區域。');
+  const unread = ocrPages.filter((page) => !recognized?.[page]);
+  if (unread.length) {
+    const pages = `第 ${unread.slice(0, 5).join('、')}${unread.length > 5 ? ' 等' : ''} 頁`;
+    warnings.push(`${pages}的掃描影像未完成 OCR 辨識。請檢查預覽，並用「✂️ 框選」清除影像上的標籤。`);
+  }
   const scannedPages = scannedPagesOf(doc, text.result);
   if (scannedPages.length) {
     const pages = `第 ${scannedPages.slice(0, 5).join('、')}${scannedPages.length > 5 ? ' 等' : ''} 頁`;
     const pageSet = new Set(scannedPages);
     const canClean = text.result.images.some((im) => pageSet.has(im.page) && canErase(im));
+    const labelRemoval = ocrPages.length
+      ? '找到的文字標籤可連同影像上的字一起清除'
+      : 'OCR 文字層裡找到的標籤，會連同影像上的同一個字一起清除';
     warnings.push(
       canClean
-        ? `${pages}是掃描影像：OCR 文字層裡找到的標籤，會連同影像上的同一個字一起清除；影像上其他看得到的標籤（例如印章、手寫），請用「✂️ 框選」清除。`
+        ? `${pages}是掃描影像：${labelRemoval}。影像上未辨識的標籤（例如手寫），可用「✂️ 框選」清除。`
         : `${pages}是掃描影像，且影像格式無法在此清除：只能移除可搜尋的文字與 metadata，影像中看得到的標籤與 Logo 仍在。請盡量改用原始電子檔。`,
     );
   }
@@ -58,7 +68,7 @@ async function collect(bytes: Uint8Array, ctx: ScanContext) {
     candidates,
     warnings,
     regionStats: regions.stats,
-    ocrPages: ocrCandidatesPages(doc, text.result, ctx.pixels),
+    recognized,
     finalize: [
       attachments.finalize,
       form.finalize,
@@ -94,8 +104,8 @@ function scannedPagesOf(doc: import('pdf-lib').PDFDocument, res: import('./conte
 export const pdfHandler: FormatHandler = {
   id: 'pdf',
   async scan(bytes, ctx): Promise<ScanResult> {
-    const { doc, candidates, warnings, regionStats, ocrPages } = await collect(bytes, ctx);
-    return { format: 'pdf', findings: candidates.map((c) => c.finding), warnings, pageCount: doc.getPageCount(), regionStats, ocrPages };
+    const { doc, candidates, warnings, regionStats, recognized } = await collect(bytes, ctx, ctx.verify ? undefined : ctx.recognizeOcr);
+    return { format: 'pdf', findings: candidates.map((c) => c.finding), warnings, pageCount: doc.getPageCount(), regionStats, ocr: recognized };
   },
   async apply(bytes, ctx, removeIds) {
     const { doc, candidates, finalize } = await collect(bytes, ctx);

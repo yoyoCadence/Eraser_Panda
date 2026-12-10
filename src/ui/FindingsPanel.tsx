@@ -34,11 +34,7 @@ interface Props {
   doc: DocState;
   onSelect: (ids: Set<string>) => void;
   onRegions: (regions: Region[]) => void;
-  /** this edition contains the OCR engine */
-  ocrAvailable?: boolean;
-  operationRunning: boolean;
   exporting: boolean;
-  onOcr?: () => void;
   onClean: () => void;
   onDownloadAgain: () => void;
 }
@@ -50,7 +46,7 @@ interface Pending {
   to: number;
 }
 
-export function FindingsPanel({ doc, onSelect, onRegions, ocrAvailable, operationRunning, exporting, onOcr, onClean, onDownloadAgain }: Props) {
+export function FindingsPanel({ doc, onSelect, onRegions, exporting, onClean, onDownloadAgain }: Props) {
   const findings = doc.result?.findings ?? [];
   const [filter, setFilter] = useState('');
   const [focus, setFocus] = useState<{ id: string | null; tick: number }>({ id: null, tick: 0 });
@@ -76,7 +72,6 @@ export function FindingsPanel({ doc, onSelect, onRegions, ocrAvailable, operatio
     onSelect(next);
   };
   const proseIds = removable.filter((f) => f.location === 'body' && f.confidence !== 'high').map((f) => f.id);
-  const busy = operationRunning && !exporting;
   const selectedCount = removable.filter((f) => sel.has(f.id)).length;
 
   // ---- user-drawn removal regions (PDF) ----
@@ -137,42 +132,22 @@ export function FindingsPanel({ doc, onSelect, onRegions, ocrAvailable, operatio
         ))}
       </header>
 
-      {(() => {
-        const pending = (doc.result?.ocrPages ?? []).filter((p) => !doc.ocr?.[p]);
-        if (!pending.length) return null;
-        const list = pending.length > 6 ? `第 ${pending.slice(0, 6).join('、')} 等 ${pending.length} 頁` : `第 ${pending.join('、')} 頁`;
-        return ocrAvailable ? (
-          <div class="ocr-bar" data-testid="ocr-bar">
-            <span>
-              🔍 {list}是<b>沒有文字層的掃描影像</b>：上面的標籤要先用 OCR 辨識才找得到（每頁約 2–5 秒，全部在這台電腦上執行）。
-            </span>
-            <button type="button" class="primary" onClick={onOcr} disabled={operationRunning} data-testid="ocr-run">
-              執行 OCR
-            </button>
-          </div>
-        ) : (
-          <p class="muted small ocr-hint" data-testid="ocr-hint">
-            ℹ️ {list}是沒有文字層的掃描影像：上面的標籤，此版本找不到。可改用 OCR 版（EraserPanda-OCR.html）辨識，或用「✂️ 框選」清除。
-          </p>
-        );
-      })()}
-
       {findings.length === 0 && !isPdf ? (
         <NoFindings />
       ) : (
         <>
           <div class="actionbar">
-            <button type="button" class="primary" disabled={operationRunning || !!doc.rescanning || selectedCount === 0} onClick={onClean} data-testid="clean-one">
+            <button type="button" class="primary" disabled={exporting || !!doc.rescanning || selectedCount === 0} onClick={onClean} data-testid="clean-one">
               🧹 清除 {selectedCount} 項並下載
             </button>
-            <button type="button" onClick={() => set(removable.map((f) => f.id), true)} disabled={busy}>
+            <button type="button" onClick={() => set(removable.map((f) => f.id), true)}>
               全選
             </button>
-            <button type="button" onClick={() => set(removable.map((f) => f.id), false)} disabled={busy}>
+            <button type="button" onClick={() => set(removable.map((f) => f.id), false)}>
               全不選
             </button>
             {proseIds.length > 0 && (
-              <button type="button" onClick={() => set(proseIds, false)} disabled={busy} title="把出現在一般句子中的字眼都標為例外（保留）">
+              <button type="button" onClick={() => set(proseIds, false)} title="把出現在一般句子中的字眼都標為例外（保留）">
                 保留內文語句（{proseIds.length}）
               </button>
             )}
@@ -206,7 +181,6 @@ export function FindingsPanel({ doc, onSelect, onRegions, ocrAvailable, operatio
                       stats={doc.result?.regionStats?.[r.id]}
                       finding={regionIds.has(`region:${r.id}`)}
                       checked={sel.has(`region:${r.id}`)}
-                      disabled={busy}
                       updating={!!doc.rescanning}
                       focused={focus.id === `region:${r.id}`}
                       onToggle={(v) => set([`region:${r.id}`], v)}
@@ -234,7 +208,6 @@ export function FindingsPanel({ doc, onSelect, onRegions, ocrAvailable, operatio
                         onClick={(e) => e.stopPropagation()}
                         onChange={(e) => set(ids, e.currentTarget.checked)}
                         aria-label={`全選：${g.label}`}
-                        disabled={busy}
                       />
                     )}
                     <span class="group-label">{g.label}</span>
@@ -247,7 +220,6 @@ export function FindingsPanel({ doc, onSelect, onRegions, ocrAvailable, operatio
                         key={f.id}
                         f={f}
                         checked={sel.has(f.id)}
-                        disabled={busy}
                         focused={focus.id === f.id}
                         onToggle={(v) => set([f.id], v)}
                         onLocate={(isPdf && f.page) || previewIds.has(f.id) ? () => (setView('original'), locate(f.id)) : undefined}
@@ -274,7 +246,6 @@ export function FindingsPanel({ doc, onSelect, onRegions, ocrAvailable, operatio
                     type="button"
                     class={`draw-toggle${drawing ? ' on' : ''}`}
                     aria-pressed={drawing}
-                    disabled={busy}
                     onClick={() => {
                       setView('original');
                       setPending(null);
@@ -346,7 +317,7 @@ export function FindingsPanel({ doc, onSelect, onRegions, ocrAvailable, operatio
                 }}
                 regions={showRegions ? doc.regions : []}
                 regionState={regionState}
-                drawing={drawing && showRegions && !busy}
+                drawing={drawing && showRegions}
                 pending={showRegions ? pending : null}
                 onDrawn={(page, rect) => {
                   setDrawing(false);
@@ -395,7 +366,6 @@ interface RegionRowProps {
   /** the region contains something removable (it has a finding) */
   finding: boolean;
   checked: boolean;
-  disabled: boolean;
   updating: boolean;
   focused: boolean;
   onToggle: (v: boolean) => void;
@@ -404,27 +374,27 @@ interface RegionRowProps {
   onDelete: () => void;
 }
 
-function RegionRow({ index, region, pageCount, stats, finding, checked, disabled, updating, focused, onToggle, onRange, onLocate, onDelete }: RegionRowProps) {
+function RegionRow({ index, region, pageCount, stats, finding, checked, updating, focused, onToggle, onRange, onLocate, onDelete }: RegionRowProps) {
   const warnings = stats ? regionWarnings(stats) : [];
   return (
     <li class={`finding region-row${finding && !checked ? ' kept' : ''}${focused ? ' focused' : ''}`} data-finding-id={`region:${region.id}`} data-testid="region-row">
       <div class="region-line">
         {finding ? (
-          <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onToggle(e.currentTarget.checked)} aria-label={`框選區域 ${index}`} />
+          <input type="checkbox" checked={checked} onChange={(e) => onToggle(e.currentTarget.checked)} aria-label={`框選區域 ${index}`} />
         ) : (
           <span class="nocheck">ℹ️</span>
         )}
         <b>區域 {index}</b>
         <span class="region-range">
           第{' '}
-          <input type="number" min={1} max={pageCount} value={region.from} disabled={disabled} onChange={(e) => onRange(Number(e.currentTarget.value), region.to)} aria-label={`區域 ${index} 起始頁`} />
+          <input type="number" min={1} max={pageCount} value={region.from} onChange={(e) => onRange(Number(e.currentTarget.value), region.to)} aria-label={`區域 ${index} 起始頁`} />
           –
-          <input type="number" min={1} max={pageCount} value={region.to} disabled={disabled} onChange={(e) => onRange(region.from, Number(e.currentTarget.value))} aria-label={`區域 ${index} 結束頁`} /> 頁
+          <input type="number" min={1} max={pageCount} value={region.to} onChange={(e) => onRange(region.from, Number(e.currentTarget.value))} aria-label={`區域 ${index} 結束頁`} /> 頁
         </span>
         <button type="button" class="locate" onClick={onLocate} title={`在預覽中顯示位置（${rangeLabel(region)}）`}>
           📍 定位
         </button>
-        <button type="button" class="icon-btn" onClick={onDelete} disabled={disabled} aria-label={`刪除區域 ${index}`} title="刪除這個區域">
+        <button type="button" class="icon-btn" onClick={onDelete} aria-label={`刪除區域 ${index}`} title="刪除這個區域">
           🗑
         </button>
       </div>
@@ -500,18 +470,17 @@ function CleanResult({ output, warnings, onDownloadAgain }: { output: NonNullabl
 interface RowProps {
   f: Finding;
   checked: boolean;
-  disabled: boolean;
   focused: boolean;
   onToggle: (v: boolean) => void;
   onLocate?: () => void;
 }
 
-function FindingRow({ f, checked, disabled, focused, onToggle, onLocate }: RowProps) {
+function FindingRow({ f, checked, focused, onToggle, onLocate }: RowProps) {
   const ctx = f.context ?? { before: '', match: f.matchText, after: '' };
   return (
     <li class={`finding${f.removable ? '' : ' report'}${f.removable && !checked ? ' kept' : ''}${focused ? ' focused' : ''}`} data-finding-id={f.id} data-requires-review={f.requiresReview || undefined}>
       <label>
-        {f.removable ? <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onToggle(e.currentTarget.checked)} /> : <span class="nocheck">ℹ️</span>}
+        {f.removable ? <input type="checkbox" checked={checked} onChange={(e) => onToggle(e.currentTarget.checked)} /> : <span class="nocheck">ℹ️</span>}
         <span class="snippet">
           {f.thumbnail && <img class="thumb" src={f.thumbnail} alt="" />}
           <span class="ctx">{ctx.before}</span>
