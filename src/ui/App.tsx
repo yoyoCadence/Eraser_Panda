@@ -2,9 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { buildRules, loadSettings, saveSettings, type Settings } from '../core/settings';
 import { reportCsv, reportJson } from '../core/report';
 import type { Region, ScanContext } from '../core/types';
+import pandaMark from './assets/panda-mark.png';
 import { BusyOverlay, formatElapsed, type Busy } from './BusyOverlay';
 import { DropZone } from './DropZone';
-import { CLEAN_STEPS, cleanDoc, docContext, download, exportZip, readAndScan, reserveName, scanBytes, unreviewedWarnings, yieldToUi, type CleanOutput, type DocState } from './engine';
+import { cleanDoc, docContext, download, exportZip, readAndScan, reserveName, scanBytes, unreviewedWarnings, yieldToUi, type CleanOutput, type DocState } from './engine';
 import { FindingsPanel } from './FindingsPanel';
 import { browserDecode, browserPixels, recognizeScanImage } from './imageDecode';
 import { SettingsDialog } from './SettingsDialog';
@@ -237,7 +238,7 @@ export function App() {
     <div class="app">
       <header class="topbar">
         <h1>
-          <span aria-hidden="true">🐼</span> Eraser Panda
+          <img class="brand-mark" src={pandaMark} alt="" /> Eraser Panda
         </h1>
         <span class="tagline">文件分級標籤 / Logo / 敏感度 metadata 一鍵清除</span>
         <button type="button" class="ghost" onClick={() => setSettingsOpen(true)} data-testid="open-settings">
@@ -248,7 +249,7 @@ export function App() {
         </span>
       </header>
 
-      {busy && <BusyOverlay busy={busy} steps={CLEAN_STEPS} onCancel={cancelExport} />}
+      {busy && <BusyOverlay busy={busy} onCancel={cancelExport} />}
       {exportResult && (
         <div class="export-result" role="status" data-testid="export-result">
           <b>{exportResult.message}</b>

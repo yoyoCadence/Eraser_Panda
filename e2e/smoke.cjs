@@ -47,6 +47,11 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
 
   await page.goto('file://' + html);
   await page.getByTestId('dropzone').waitFor();
+  check('the header, drop zone and browser tab share the new offline panda mark', await page.evaluate(() => {
+    const mark = document.querySelector('.brand-mark');
+    return mark.src.startsWith('data:image/png;') && mark.src === document.querySelector('.dz-icon').src &&
+      mark.src === document.querySelector('link[rel="icon"]').href;
+  }));
   const reviewCheckboxes = () => page.locator('[data-requires-review="true"] input[type=checkbox]');
   const acknowledgeWarnings = async () => {
     if (await page.locator('[data-requires-review="true"]').count()) await page.getByTestId('classification-ok').click();
@@ -345,12 +350,56 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
       release();
       delete window.releaseTestDigest;
     };
+    const scenes = {};
+    const observer = new MutationObserver(() => {
+      const panda = document.querySelector('[data-testid="progress-panda"]');
+      if (panda && !(panda.dataset.phase in scenes)) {
+        const figure = panda.querySelector('.panda-figure');
+        const step = document.querySelector('.busy-steps [aria-current="step"]');
+        if (!figure) return;
+        const style = getComputedStyle(figure);
+        scenes[panda.dataset.phase] = {
+          motion: style.animationName,
+          row: style.getPropertyValue('--panda-row').trim(),
+          duration: style.animationDuration,
+          step: step?.textContent,
+        };
+      }
+    });
+    observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-phase'] });
+    window.readTestPandaScenes = () => {
+      observer.disconnect();
+      delete window.readTestPandaScenes;
+      return scenes;
+    };
   });
   let cancelledDownload = false;
   const trackCancelledDownload = () => { cancelledDownload = true; };
   page.on('download', trackCancelledDownload);
   await page.getByTestId('clean-one').click();
   await page.waitForFunction(() => /^\d\d:\d\d:(?!00)\d\d$/.test(document.querySelector('[data-testid=export-elapsed]')?.textContent ?? ''));
+  const panda = page.getByTestId('progress-panda');
+  const scenes = await page.evaluate(() => window.readTestPandaScenes());
+  const expectedScenes = {
+    remove: ['0%', '0.76s', '移除選取的項目'],
+    rescan: ['-25%', '2s', '重新掃描輸出檔'],
+    bytes: ['-50%', '1.4s', '檢查原始位元組'],
+    report: ['-75%', '2.4s', '產生處理報告'],
+  };
+  check('panda changes frames and timing with each actual export step', Object.entries(expectedScenes).every(([phase, [row, duration, step]]) =>
+    scenes[phase]?.motion === 'panda-frames' && scenes[phase]?.row === row && scenes[phase]?.duration === duration &&
+    scenes[phase]?.step.includes(step)), JSON.stringify(scenes));
+  check('the animation sprite is embedded and fully decoded', await panda.locator('.panda-figure').evaluate((el) =>
+    el.src.startsWith('data:image/webp;') && el.naturalWidth === 768 && el.naturalHeight === 1024));
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  check('panda respects reduced motion', await panda.evaluate((el) => el.getAnimations({ subtree: true }).length === 0));
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.setViewportSize({ width: 390, height: 800 });
+  check('progress card fits on a phone and the cancel control stays visible',
+    await page.evaluate(() => document.documentElement.scrollWidth === document.documentElement.clientWidth) &&
+    await page.getByTestId('cancel-export').isVisible());
+  if (shots) await page.screenshot({ path: path.join(shots, '8-export-mobile.png') });
+  await page.setViewportSize({ width: 1280, height: 860 });
   await page.getByTestId('draw-toggle').click();
   const p1 = page.locator('.pdf-page[data-page="1"]');
   await p1.scrollIntoViewIfNeeded();
@@ -364,6 +413,8 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
   await page.getByTestId('region-row').nth(1).waitFor();
   if (shots) await page.screenshot({ path: path.join(shots, '8-export.png') });
   await page.getByTestId('cancel-export').click();
+  await page.locator('[data-testid="progress-panda"][data-phase="pause"]').waitFor();
+  check('panda pauses while export cancellation is pending', await panda.evaluate((el) => el.getAnimations({ subtree: true }).length === 0));
   await page.evaluate(() => window.releaseTestDigest());
   await page.waitForFunction(() => document.querySelector('[data-testid=export-result]')?.textContent.includes('已取消匯出'));
   page.off('download', trackCancelledDownload);

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
+import pandaMark from './assets/panda-mark.png';
 import { filesFromEntries, wantedFromFolder, type FsEntry } from './folderFiles';
 
 interface Props {
@@ -75,7 +76,7 @@ export function DropZone({ onFiles, onSkipped, compact }: Props) {
         onClick={() => input.current?.click()}
         data-testid="dropzone"
       >
-        <span class="dz-icon" aria-hidden="true">🐼</span>
+        <img class="dz-icon" src={pandaMark} alt="" />
         <span class="dz-title">{compact ? '加入更多檔案' : '把文件拖曳到這裡'}</span>
         {!compact && <span class="dz-sub">或點擊選擇檔案・也可以拖曳整個資料夾・支援 PDF、Word、Excel、PowerPoint、TXT/CSV</span>}
       </button>
