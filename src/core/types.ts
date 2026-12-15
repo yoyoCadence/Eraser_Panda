@@ -98,6 +98,8 @@ export interface ScanResult {
   preview?: PreviewBlock[];
   /** What each user-drawn region (ScanContext.regions) contains, by region id (PDF). */
   regionStats?: Record<string, RegionStats>;
+  /** Placed PDF images that can be compared against a user-drawn Logo sample. */
+  pdfImageRects?: Record<number, NormRect[]>;
   /** Recognised lines by PDF page, reused when rescanning or verifying the same document. */
   ocr?: import('../ocr/types').OcrPages;
 }

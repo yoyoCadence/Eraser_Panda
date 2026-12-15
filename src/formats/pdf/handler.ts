@@ -40,7 +40,7 @@ async function collect(bytes: Uint8Array, ctx: ScanContext, recognize?: ScanCont
     ink: ctx.verify ? (p, polys) => inkInside(doc, p, polys, ctx.pixels) : undefined,
     checkpoint: ctx.checkpoint,
   });
-  const candidates: Candidate[] = [...regions.candidates, ...text.candidates, ...ocr, ...images, ...stamps, ...unitCandidates(units, compiled), ...meta.candidates, ...scanAnnotations(doc, compiled), ...attachments.candidates];
+  const candidates: Candidate[] = [...regions.candidates, ...text.candidates, ...ocr, ...images.candidates, ...stamps, ...unitCandidates(units, compiled), ...meta.candidates, ...scanAnnotations(doc, compiled), ...attachments.candidates];
   const warnings: string[] = [...form.warnings];
   if (text.undecodable > 0) warnings.push(`有 ${text.undecodable} 個字元因字型缺少字元對照表（ToUnicode）而無法辨識，這些文字無法被偵測。`);
   if (!text.result.runs.length && !ocrPages.length && doc.getPageCount() > 0) warnings.push('頁面上沒有可辨識的文字（可能是掃描影像或文字已轉為外框）。可在預覽中框選要清除的區域。');
@@ -68,6 +68,7 @@ async function collect(bytes: Uint8Array, ctx: ScanContext, recognize?: ScanCont
     candidates,
     warnings,
     regionStats: regions.stats,
+    pdfImageRects: images.rectsByPage,
     recognized,
     finalize: [
       attachments.finalize,
@@ -104,8 +105,8 @@ function scannedPagesOf(doc: import('pdf-lib').PDFDocument, res: import('./conte
 export const pdfHandler: FormatHandler = {
   id: 'pdf',
   async scan(bytes, ctx): Promise<ScanResult> {
-    const { doc, candidates, warnings, regionStats, recognized } = await collect(bytes, ctx, ctx.verify ? undefined : ctx.recognizeOcr);
-    return { format: 'pdf', findings: candidates.map((c) => c.finding), warnings, pageCount: doc.getPageCount(), regionStats, ocr: recognized };
+    const { doc, candidates, warnings, regionStats, pdfImageRects, recognized } = await collect(bytes, ctx, ctx.verify ? undefined : ctx.recognizeOcr);
+    return { format: 'pdf', findings: candidates.map((c) => c.finding), warnings, pageCount: doc.getPageCount(), regionStats, pdfImageRects, ocr: recognized };
   },
   async apply(bytes, ctx, removeIds) {
     const { doc, candidates, finalize } = await collect(bytes, ctx);

@@ -456,6 +456,20 @@ button.link {
   gap: 10px;
 }
 
+.finding-keys {
+  margin: 0;
+}
+
+.groups input[type='checkbox'],
+.pending-bar input[type='checkbox'] {
+  flex: 0 0 auto;
+  width: 21px;
+  height: 21px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
 .group {
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -505,11 +519,18 @@ button.link {
   border-top: 0;
 }
 
-.finding label {
+.finding-line {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.selection-toggle {
+  display: inline-flex;
+  align-items: center;
   gap: 10px;
-  align-items: baseline;
+  min-height: 36px;
   cursor: pointer;
 }
 
@@ -540,10 +561,19 @@ button.link {
 }
 
 .where {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 12px;
   color: var(--muted);
   white-space: nowrap;
   max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.where .locate {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -689,7 +719,7 @@ button.link {
 
 .region-box {
   position: absolute;
-  z-index: 1;
+  z-index: 3;
   padding: 0;
   border: 2px solid #d92d20;
   border-radius: 2px;
@@ -713,6 +743,13 @@ button.link {
   z-index: 4;
   border: 2px dashed #2563eb;
   background: rgba(37, 99, 235, 0.14);
+  pointer-events: none;
+}
+
+.region-box.logo-match {
+  z-index: 4;
+  border: 2px dotted #2563eb;
+  background: rgba(37, 99, 235, 0.12);
   pointer-events: none;
 }
 
@@ -805,6 +842,40 @@ button.link {
   display: inline-flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+.region-edit-heading {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+
+.annotation-pages,
+.logo-search {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.annotation-pages {
+  justify-content: center;
+}
+
+.annotation-pages button,
+.logo-search button {
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.logo-search {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--accent-weak);
+  font-size: 13px;
 }
 
 .pending-actions {
@@ -1341,11 +1412,11 @@ code {
   .badge-local {
     display: none;
   }
-  .finding label {
-    grid-template-columns: auto minmax(0, 1fr);
+  .finding-line {
+    grid-template-columns: minmax(0, 1fr);
   }
   .where {
-    grid-column: 2;
+    padding-left: 31px;
     white-space: normal;
   }
   .filter {
