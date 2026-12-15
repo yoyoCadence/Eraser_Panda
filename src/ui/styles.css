@@ -74,9 +74,17 @@ button {
 }
 
 .topbar h1 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
   margin: 0;
   font-size: 18px;
   font-weight: 650;
+}
+
+.brand-mark {
+  width: 28px;
+  height: 28px;
 }
 
 .badge-local {
@@ -126,12 +134,14 @@ main {
 }
 
 .dz-icon {
-  font-size: 40px;
-  line-height: 1;
+  width: 52px;
+  height: 52px;
+  flex: none;
 }
 
 .dropzone.compact .dz-icon {
-  font-size: 20px;
+  width: 24px;
+  height: 24px;
 }
 
 .dz-title {
@@ -946,48 +956,40 @@ button.link {
   border-top-color: var(--accent);
 }
 
-.busy-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 200;
+.export-progress {
+  position: sticky;
+  inset: 0 auto auto;
+  z-index: 20;
   display: grid;
   place-items: center;
-  padding: 16px;
+  padding: 8px 12px;
   background: color-mix(in srgb, var(--bg) 70%, transparent);
-  backdrop-filter: blur(2px);
 }
 
 .busy-card {
-  display: flex;
-  gap: 16px;
-  align-items: flex-start;
-  width: min(440px, 100%);
-  padding: 20px 22px;
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr) auto;
+  grid-template-areas:
+    'panda heading cancel'
+    'panda details details';
+  gap: 4px 14px;
+  width: min(800px, 100%);
+  padding: 10px 14px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 14px;
   box-shadow: 0 12px 40px rgba(16, 24, 40, 0.18);
 }
 
-.export-progress {
-  position: sticky;
-  inset: 0 auto auto;
-  z-index: 20;
-  padding-block: 8px;
-  backdrop-filter: none;
+.busy-heading {
+  grid-area: heading;
+  align-self: center;
 }
 
-.export-progress .busy-card {
-  width: min(660px, 100%);
-  padding: 10px 14px;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.export-progress .busy-spinner {
-  width: 22px;
-  height: 22px;
-  border-width: 3px;
+.busy-cancel {
+  grid-area: cancel;
+  align-self: start;
+  white-space: nowrap;
 }
 
 .busy-heading,
@@ -1008,24 +1010,12 @@ button.link {
   font-size: 13px;
 }
 
-/* a transform animation runs on the compositor, so it keeps turning while the main thread is busy cleaning */
-.busy-spinner {
-  flex: none;
-  width: 34px;
-  height: 34px;
-  border: 4px solid var(--border);
-  border-top-color: var(--accent);
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
-  will-change: transform;
-}
-
 .busy-text {
+  grid-area: details;
   display: flex;
   flex-direction: column;
   gap: 6px;
   min-width: 0;
-  flex: 1;
 }
 
 .busy-file {
@@ -1068,6 +1058,24 @@ button.link {
   height: 100%;
   background: var(--accent);
   transition: width 0.3s;
+}
+
+@media (max-width: 560px) {
+  .busy-card {
+    grid-template-columns: 60px minmax(0, 1fr) auto;
+    grid-template-areas:
+      'panda heading cancel'
+      'details details details';
+    gap: 6px 9px;
+    padding: 8px 10px;
+  }
+
+  .busy-heading { gap: 0 6px; }
+  .busy-cancel { align-self: center; padding-inline: 8px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .busy-bar span { transition: none; }
 }
 
 .finding.focused {

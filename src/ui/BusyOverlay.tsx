@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'preact/hooks';
+import { CLEAN_STEPS } from './engine';
+import { ProgressPanda } from './ProgressPanda';
 
 export interface Busy {
   file: string;
@@ -19,8 +21,9 @@ export function formatElapsed(ms: number): string {
   return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60].map((part) => String(part).padStart(2, '0')).join(':');
 }
 
-export function BusyOverlay({ busy, steps, onCancel }: { busy: Busy; steps: readonly string[]; onCancel?: () => void }) {
-  const done = (busy.index - 1 + busy.step / steps.length) / busy.total;
+export function BusyOverlay({ busy, onCancel }: { busy: Busy; onCancel: () => void }) {
+  const done = (busy.index - 1 + busy.step / CLEAN_STEPS.length) / busy.total;
+  const phase = busy.cancelling ? 'pause' : CLEAN_STEPS[busy.step]!.phase;
   const [now, setNow] = useState(() => performance.now());
   const startedAt = busy.startedAt;
   useEffect(() => {
@@ -29,22 +32,23 @@ export function BusyOverlay({ busy, steps, onCancel }: { busy: Busy; steps: read
     return () => clearInterval(interval);
   }, [startedAt]);
   return (
-    <div class={`busy-overlay${onCancel ? ' export-progress' : ''}`} data-testid="busy-overlay">
+    <div class="export-progress" data-testid="busy-overlay">
       <div class="busy-card">
-        <div class="busy-spinner" aria-hidden="true" />
+        <ProgressPanda phase={phase} />
+        <div class="busy-heading">
+          <b role="status">
+            {busy.cancelling ? '正在取消匯出…' : '正在清除'}
+            {busy.total > 1 ? `（第 ${busy.index} / ${busy.total} 個檔案）` : ''}
+          </b>
+          {startedAt !== undefined && <span class="busy-clock" role="timer" aria-label="已經過時間" data-testid="export-elapsed">{formatElapsed(now - startedAt)}</span>}
+        </div>
+        <button type="button" class="busy-cancel" disabled={busy.cancelling} onClick={onCancel} data-testid="cancel-export">取消匯出</button>
         <div class="busy-text">
-          <div class="busy-heading">
-            <b role="status">
-              {busy.cancelling ? '正在取消匯出…' : '正在清除'}
-              {busy.total > 1 ? `（第 ${busy.index} / ${busy.total} 個檔案）` : ''}
-            </b>
-            {startedAt !== undefined && <span class="busy-clock" role="timer" aria-label="已經過時間" data-testid="export-elapsed">{formatElapsed(now - startedAt)}</span>}
-          </div>
           <span class="busy-file">{busy.file}</span>
           <ol class="busy-steps">
-            {steps.map((s, i) => (
-              <li key={s} class={i < busy.step ? 'done' : i === busy.step ? 'now' : ''}>
-                {i < busy.step ? '✓' : i === busy.step ? '›' : '·'} {s}
+            {CLEAN_STEPS.map(({ label, phase }, i) => (
+              <li key={phase} class={i < busy.step ? 'done' : i === busy.step ? 'now' : ''} aria-current={i === busy.step ? 'step' : undefined}>
+                {i < busy.step ? '✓' : i === busy.step ? '›' : '·'} {label}
                 {i === busy.step && busy.detail && (
                   <span class="busy-detail" data-testid="busy-detail">
                     {' '}
@@ -59,7 +63,6 @@ export function BusyOverlay({ busy, steps, onCancel }: { busy: Busy; steps: read
           </div>
           <span class="muted small">本次使用開始時的選取。新增框選會留到下次匯出。</span>
         </div>
-        {onCancel && <button type="button" disabled={busy.cancelling} onClick={onCancel} data-testid="cancel-export">取消匯出</button>}
       </div>
     </div>
   );

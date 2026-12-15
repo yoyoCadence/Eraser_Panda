@@ -1,0 +1,101 @@
+.progress-panda {
+  --scene-accent: #5488e9;
+  --panda-row: 0%;
+  --panda-duration: 0.76s;
+  grid-area: panda;
+  align-self: center;
+  width: 120px;
+  height: 120px;
+  overflow: hidden;
+  border-radius: 18px;
+  background:
+    radial-gradient(circle at 26% 16%, color-mix(in srgb, var(--scene-accent) 24%, var(--surface)), transparent 75%),
+    color-mix(in srgb, var(--scene-accent) 12%, var(--surface));
+}
+
+.progress-panda[data-phase='rescan'] {
+  --scene-accent: #5aa894;
+  --panda-row: -25%;
+  --panda-duration: 2s;
+}
+
+.progress-panda[data-phase='bytes'] {
+  --scene-accent: #9472df;
+  --panda-row: -50%;
+  --panda-duration: 1.4s;
+}
+
+.progress-panda[data-phase='report'] {
+  --scene-accent: #d78b3e;
+  --panda-row: -75%;
+  --panda-duration: 2.4s;
+}
+
+.progress-panda[data-phase='pause'] { --scene-accent: #8b98a9; }
+
+.panda-scene {
+  position: relative;
+  width: 120px;
+  height: 120px;
+  transform-origin: top left;
+}
+
+.panda-window {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+/* The sheet has three complete poses per row and one row per phase. Translate
+   the image in a clipped square so the animation can run on the compositor. */
+.panda-figure {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 300%;
+  max-width: none;
+  transform: translate3d(0, var(--panda-row), 0);
+  animation: panda-frames var(--panda-duration) step-end infinite;
+  will-change: transform;
+}
+
+@keyframes panda-frames {
+  0%, 100% { transform: translate3d(0, var(--panda-row), 0); }
+  25%, 75% { transform: translate3d(-33.333333%, var(--panda-row), 0); }
+  50% { transform: translate3d(-66.666667%, var(--panda-row), 0); }
+}
+
+.panda-waiting {
+  position: absolute;
+  inset: 14px;
+  width: 92px;
+  height: 92px;
+}
+
+.panda-pause {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  width: 23px;
+  height: 23px;
+  border: 2px solid var(--surface);
+  border-radius: 50%;
+  background:
+    linear-gradient(#fff, #fff) 6px center / 2px 8px no-repeat,
+    linear-gradient(#fff, #fff) 11px center / 2px 8px no-repeat,
+    #576478;
+}
+
+@media (max-width: 560px) {
+  .progress-panda {
+    width: 60px;
+    height: 60px;
+    border-radius: 11px;
+  }
+
+  .panda-scene { transform: scale(0.5); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .panda-figure { animation: none; }
+}

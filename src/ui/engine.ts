@@ -115,8 +115,13 @@ export function docContext(base: ScanContext, doc: Pick<DocState, 'name' | 'regi
   return { ...base, fileName: doc.name, regions: doc.regions, ocr: doc.result?.ocr };
 }
 
-/** Steps of cleaning one file, shown in the progress overlay. */
-export const CLEAN_STEPS = ['移除選取的項目', '驗證：重新掃描輸出檔', '驗證：檢查原始位元組', '產生處理報告'] as const;
+/** Progress scenes in the order cleanDoc reports them. */
+export const CLEAN_STEPS = [
+  { label: '移除選取的項目', phase: 'remove' },
+  { label: '驗證：重新掃描輸出檔', phase: 'rescan' },
+  { label: '驗證：檢查原始位元組', phase: 'bytes' },
+  { label: '產生處理報告', phase: 'report' },
+] as const;
 export type CleanProgress = (step: number, detail?: string) => void;
 
 export type Patch = (key: string, patch: Partial<DocState>) => void;
