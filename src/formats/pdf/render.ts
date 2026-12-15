@@ -1,6 +1,6 @@
 /**
- * pdf.js wrapper used ONLY for on-screen previews (rendering pages to canvas).
- * All detection and removal happens in our own engine on top of pdf-lib; pdf.js never decides what is removed.
+ * pdf.js wrapper for on-screen previews and visual comparisons (rendering pages to canvas).
+ * Removal happens in our own engine on top of pdf-lib.
  *
  * The worker source is inlined into the single HTML file and started from a blob: URL, because a page opened via
  * file:// cannot load a separate worker file, and the CSP forbids any network access.
@@ -44,10 +44,10 @@ export async function openForPreview(bytes: Uint8Array): Promise<OpenedPdf> {
 }
 
 /** Render one page into a canvas at a CSS width; returns the canvas and page size in PDF points. */
-export async function renderPage(doc: PdfJsDoc, pageNo: number, cssWidth: number): Promise<{ canvas: HTMLCanvasElement; width: number; height: number }> {
+export async function renderPage(doc: PdfJsDoc, pageNo: number, cssWidth: number, dpr = Math.min(globalThis.devicePixelRatio || 1, 2), signal?: AbortSignal): Promise<{ canvas: HTMLCanvasElement; width: number; height: number }> {
   const page = await doc.getPage(pageNo);
+  signal?.throwIfAborted();
   const base = page.getViewport({ scale: 1 });
-  const dpr = Math.min(globalThis.devicePixelRatio || 1, 2);
   const scale = (cssWidth / base.width) * dpr;
   const viewport = page.getViewport({ scale });
   const canvas = document.createElement('canvas');
@@ -55,7 +55,14 @@ export async function renderPage(doc: PdfJsDoc, pageNo: number, cssWidth: number
   canvas.height = Math.ceil(viewport.height);
   canvas.style.width = `${cssWidth}px`;
   canvas.style.height = `${(cssWidth * base.height) / base.width}px`;
-  await page.render({ canvas, canvasContext: canvas.getContext('2d')!, viewport }).promise;
-  page.cleanup();
+  const task = page.render({ canvas, canvasContext: canvas.getContext('2d')!, viewport });
+  const cancel = () => task.cancel();
+  signal?.addEventListener('abort', cancel, { once: true });
+  try {
+    await task.promise;
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+    page.cleanup();
+  }
   return { canvas, width: base.width, height: base.height };
 }

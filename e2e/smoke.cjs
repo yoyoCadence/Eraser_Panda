@@ -97,6 +97,20 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
   check('group checkbox clears classification items', await reviewGroup.locator('[data-requires-review="true"] input:checked').count() === 0);
   await groupBox.check();
   check('group checkbox selects classification items', await reviewGroup.locator('[data-requires-review="true"] input:not(:checked)').count() === 0);
+  const list = page.getByRole('region', { name: '標註清單' });
+  await list.focus();
+  await page.keyboard.press('ArrowDown');
+  const firstId = await page.locator('[data-finding-id]:focus').getAttribute('data-finding-id');
+  await page.keyboard.press('ArrowDown');
+  const activeRow = page.locator('[data-finding-id]:focus');
+  check('Arrow Down moves to the next finding', (await activeRow.getAttribute('data-finding-id')) !== firstId);
+  const activeCheckbox = activeRow.getByRole('checkbox');
+  const initiallyChecked = await activeCheckbox.isChecked();
+  await page.keyboard.press('Enter');
+  check('Enter toggles the focused finding', (await activeCheckbox.isChecked()) !== initiallyChecked);
+  await page.keyboard.press('Enter');
+  check('pressing Enter again restores the check state', (await activeCheckbox.isChecked()) === initiallyChecked);
+  check('finding checkboxes have a larger click target', (await activeCheckbox.boundingBox()).width >= 21);
   const panelText = await page.getByTestId('findings-panel').innerText();
   check('lists header label', panelText.includes('頁首 1'));
   check('lists Purview label metadata', panelText.includes('敏感度標籤「Confidential」'));
@@ -235,7 +249,7 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
     for (let p = 1; p <= 4; p++) {
       const page = doc.addPage([842, 595]);
       const content = [
-        'q 90 0 0 40 30 530 cm /Logo Do Q',
+        p === 4 ? 'q 90 0 0 40 350 430 cm /Logo Do Q' : 'q 90 0 0 40 30 530 cm /Logo Do Q',
         'q 0.1 0.3 0.7 rg 700 540 110 30 re f Q',
         'q BT /F1 9 Tf 1 1 1 rg 740 550 Td (ACME) Tj ET Q',
         `BT /F1 12 Tf 60 300 Td (Body line ${p}) Tj ET`,
@@ -251,7 +265,19 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
   await page.waitForFunction(() => document.querySelectorAll('[data-testid=pdf-preview] .pdf-page').length === 4);
   const logoPerPage = await page.$$eval('[data-testid=pdf-preview] .pdf-page', (ps) => ps.map((p) => p.querySelectorAll('.hl').length));
   check('shared logo is highlighted on every page', logoPerPage.every((n) => n >= 1), logoPerPage.join(','));
-  check('logo row names every page', (await page.locator('[data-group="logo"] li').first().innerText()).includes('第 1–4 頁'));
+  const logoRow = page.locator('[data-group="logo"] li').first();
+  check('logo row names every page', (await logoRow.innerText()).includes('第 1–4 頁'));
+  await logoRow.locator('button.locate').click();
+  await page.getByRole('button', { name: '下一標註頁' }).click();
+  await page.locator('.pdf-page[data-page="2"] .hl.flash').waitFor();
+  check('next locates the same finding on another page', (await page.getByTestId('annotation-page').innerText()).includes('第 2 頁'));
+  await page.getByRole('button', { name: '上一標註頁' }).click();
+  check('previous goes back to the first marked page', (await page.getByTestId('annotation-page').innerText()).includes('第 1 頁'));
+
+  await page.locator('.pdf-page[data-page="3"] .hl').click();
+  const pending = page.getByTestId('pending-bar');
+  check('a clicked automatic box opens its editor on the clicked page', (await pending.innerText()).includes('編輯自動標註') && await page.getByTestId('pending-from').inputValue() === '3');
+  await page.keyboard.press('Escape');
 
   await page.getByTestId('draw-toggle').click();
   const p2 = page.locator('.pdf-page[data-page="2"]');
@@ -273,6 +299,20 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
   const regionText = await page.getByTestId('region-row').innerText();
   check('region lists what it removes', regionText.includes('12 個字') && regionText.includes('3 個向量圖形') && regionText.includes('ACME'), regionText);
   check('region drawn on pages 2–4 only', (await page.locator('.region-box[data-region]').count()) === 3);
+  const suggestion = page.getByTestId('logo-search');
+  await suggestion.getByRole('button', { name: '一起加入' }).waitFor();
+  check('drawing suggests matching vector artwork on other pages before marking it', await page.getByTestId('logo-match').count() === 1 && await page.getByTestId('region-row').count() === 1);
+  await suggestion.getByRole('button', { name: '略過' }).click();
+  await page.locator('.pdf-page[data-page="3"] [data-region]').click();
+  check('a manual box reopens the editor with its existing range', (await pending.innerText()).includes('編輯框選區域') && await page.getByTestId('pending-from').inputValue() === '2');
+  await page.getByTestId('pending-to').fill('3');
+  await page.getByTestId('pending-add').click();
+  await page.waitForSelector('[data-testid=rescanning]', { state: 'detached' });
+  check('saving an edited range updates the existing region', await page.locator('.region-box[data-region]').count() === 2 && await page.getByTestId('region-row').count() === 1);
+  await page.getByRole('button', { name: '編輯區域 1' }).click();
+  await page.getByTestId('pending-to').fill('4');
+  await page.getByTestId('pending-add').click();
+  await page.waitForSelector('[data-testid=rescanning]', { state: 'detached' });
   if (shots) await page.screenshot({ path: path.join(shots, '7-region.png') });
 
   const overlaySeen = page.waitForSelector('[data-testid=busy-overlay]', { state: 'attached', timeout: 10000 }).then(
@@ -336,6 +376,30 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
   const completion = page.getByTestId('export-result');
   await completion.waitFor();
   check('completed export displays elapsed and completion time', /耗時 \d\d:\d\d:\d\d.*完成時間/s.test(await completion.innerText()) && Number.isFinite(Date.parse(await completion.locator('time').getAttribute('datetime'))));
+
+  // Replace one automatic annotation with an editable box, then review and accept its visually similar copies.
+  await page.locator('.pdf-page[data-page="2"] .hl').click();
+  await page.getByTestId('region-redraw').click();
+  await p2.scrollIntoViewIfNeeded();
+  const logoBox = await p2.boundingBox();
+  await page.mouse.move(logoBox.x + logoBox.width * 0.028, logoBox.y + logoBox.height * 0.034);
+  await page.mouse.down();
+  await page.mouse.move(logoBox.x + logoBox.width * 0.151, logoBox.y + logoBox.height * 0.119, { steps: 5 });
+  await page.mouse.up();
+  check('redrawing the automatic box previews the new geometry', await p2.getByTestId('pending-region').count() === 1);
+  await page.getByTestId('pending-add').click();
+  await suggestion.getByRole('button', { name: '一起加入' }).waitFor();
+  await page.waitForSelector('[data-testid=rescanning]', { state: 'detached' });
+  check('saving an edited automatic box leaves the new region selected', !(await logoRow.getByRole('checkbox').isChecked()) && await page.getByTestId('region-row').last().getByRole('checkbox').isChecked());
+  check('a matching Logo can be found at a different position', await page.locator('.pdf-page[data-page="4"]').getByTestId('logo-match').count() === 1);
+  await suggestion.getByRole('button', { name: '查看候選區域' }).click();
+  if (shots) await page.screenshot({ path: path.join(shots, '9-similar-logos.png') });
+  await suggestion.getByRole('button', { name: '一起加入' }).click();
+  await page.waitForSelector('[data-testid=rescanning]', { state: 'detached' });
+  check('accepted logos become removal regions on the matching pages', await page.locator('.pdf-page[data-page="4"] [data-region]').count() === 2 && await page.getByTestId('logo-match').count() === 0);
+  const [logosDl] = await Promise.all([page.waitForEvent('download'), page.getByTestId('clean-one').click()]);
+  const cleanLogos = await PDFDocumentLoadPages(fs.readFileSync(await logosDl.path()));
+  check('accepted logo regions remove the actual image on each page', cleanLogos.every((content) => !content.includes('/Logo Do')));
 
   // ---- scanned PDFs: B/W (CCITT G4) previews; the label is erased from the PIXELS; a box erases a body line ----
   /** fraction of dark pixels in a normalised rect of page 1's canvas */

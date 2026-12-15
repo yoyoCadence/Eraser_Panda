@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { Finding, LocationKind, NormRect, Region, RegionStats } from '../core/types';
 import { rangeLabel, regionSummary, regionWarnings } from '../formats/pdf/regions';
 import type { DocState } from './engine';
+import { coverage, findSimilarLogos, type LogoMatch } from './logoSearch';
 import { PdfPreview, type RegionState } from './PdfPreview';
 import { TextPreview } from './TextPreview';
 
@@ -33,7 +34,7 @@ const FORMAT_LABEL = { docx: 'Word', xlsx: 'Excel', pptx: 'PowerPoint', pdf: 'PD
 interface Props {
   doc: DocState;
   onSelect: (ids: Set<string>) => void;
-  onRegions: (regions: Region[]) => void;
+  onRegions: (regions: Region[], replaceFinding?: string) => void;
   exporting: boolean;
   onClean: () => void;
   onDownloadAgain: () => void;
@@ -44,16 +45,27 @@ interface Pending {
   rect: NormRect;
   from: number;
   to: number;
+  regionId?: string;
+  findingId?: string;
+  redrawn?: boolean;
 }
+
+type LogoSearch = { status: 'searching' } | { status: 'done'; matches: LogoMatch[]; skipped: number } | { status: 'error' };
+
+const pageRange = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+const sortedPages = (pages: number[]) => [...new Set(pages)].sort((a, b) => a - b);
+const findingPages = (finding: Finding) => sortedPages(finding.highlights?.length ? finding.highlights.map((h) => h.page) : finding.page ? [finding.page] : []);
+const findingRects = (finding: Finding, page: number) =>
+  finding.highlights?.find((h) => h.page === page)?.rects ?? (finding.page === page ? finding.rects : undefined);
+const newRegion = (rect: NormRect, from: number, to: number): Region => ({ id: `r${++regionSeq}`, rect, from, to });
 
 export function FindingsPanel({ doc, onSelect, onRegions, exporting, onClean, onDownloadAgain }: Props) {
   const findings = doc.result?.findings ?? [];
   const [filter, setFilter] = useState('');
-  const [focus, setFocus] = useState<{ id: string | null; tick: number }>({ id: null, tick: 0 });
+  const [focus, setFocus] = useState<{ id: string | null; page?: number; tick: number }>({ id: null, tick: 0 });
   const [viewChoice, setView] = useState<'original' | 'clean'>('original');
-  // "cleaned" only exists once this document has an output (the panel is reused across documents)
+  // "cleaned" only exists once this document has an output
   const view = doc.output ? viewChoice : 'original';
-  const locate = (id: string) => setFocus((f) => ({ id, tick: f.tick + 1 }));
   const isPdf = doc.format === 'pdf' && !!doc.bytes;
   const blocks = doc.result?.preview ?? [];
   const hasPreview = isPdf || blocks.length > 0;
@@ -78,12 +90,11 @@ export function FindingsPanel({ doc, onSelect, onRegions, exporting, onClean, on
   const pageCount = doc.result?.pageCount ?? 1;
   const [drawing, setDrawing] = useState(false);
   const [pending, setPending] = useState<Pending | null>(null);
-  useEffect(() => {
-    // switching documents ends any drawing in progress and starts on the original
-    setDrawing(false);
-    setPending(null);
-    setView('original');
-  }, [doc.key]);
+  const [logoSearch, setLogoSearch] = useState<LogoSearch | null>(null);
+  const searchController = useRef<AbortController | null>(null);
+  const groupsRef = useRef<HTMLDivElement>(null);
+  const previewRef = useRef<HTMLElement>(null);
+  useEffect(() => () => searchController.current?.abort(), []);
   useEffect(() => {
     if (!drawing && !pending) return;
     const onKey = (e: KeyboardEvent) => {
@@ -94,15 +105,45 @@ export function FindingsPanel({ doc, onSelect, onRegions, exporting, onClean, on
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [drawing, pending]);
+  const cancelEdit = () => {
+    setDrawing(false);
+    setPending(null);
+  };
+  const clearLogoSearch = () => {
+    searchController.current?.abort();
+    searchController.current = null;
+    setLogoSearch(null);
+    if (focus.id === 'logo-matches') setFocus({ ...focus, id: null });
+  };
+  const searchLogos = (sample: LogoMatch) => {
+    clearLogoSearch();
+    if (!doc.bytes || pageCount < 2) return;
+    const search = new AbortController();
+    searchController.current = search;
+    setLogoSearch({ status: 'searching' });
+    void findSimilarLogos(doc.bytes, sample, doc.result?.pdfImageRects, search.signal).then(
+      (result) => {
+        if (!search.signal.aborted) setLogoSearch({ ...result, status: 'done' });
+      },
+      () => {
+        if (!search.signal.aborted) setLogoSearch({ status: 'error' });
+      },
+    );
+  };
   const regionIds = new Set(findings.filter((f) => f.kind === 'region').map((f) => f.id));
   const regionState = (r: Region): RegionState => (!regionIds.has(`region:${r.id}`) ? 'empty' : sel.has(`region:${r.id}`) ? 'on' : 'off');
   const clampPage = (n: number) => Math.min(pageCount, Math.max(1, Math.round(n) || 1));
-  const addPending = () => {
+  const savePending = () => {
     if (!pending) return;
     const from = clampPage(Math.min(pending.from, pending.to));
     const to = clampPage(Math.max(pending.from, pending.to));
-    onRegions([...doc.regions, { id: `r${++regionSeq}`, rect: pending.rect, from, to }]);
-    setPending(null);
+    const { rect, regionId, findingId } = pending;
+    const regions = regionId
+      ? doc.regions.map((r) => r.id === regionId ? { ...r, rect, from, to } : r)
+      : [...doc.regions, newRegion(rect, from, to)];
+    onRegions(regions, findingId);
+    cancelEdit();
+    if (!regionId || pending.redrawn) searchLogos({ page: pending.page, rect });
   };
   const updateRegion = (id: string, p: Partial<Region>) =>
     onRegions(
@@ -113,6 +154,85 @@ export function FindingsPanel({ doc, onSelect, onRegions, exporting, onClean, on
       }),
     );
   const showRegions = isPdf && view === 'original';
+  const regionFor = (id: string | null) => doc.regions.find((r) => `region:${r.id}` === id);
+  const findingById = useMemo(() => new Map(findings.map((f) => [f.id, f])), [findings]);
+  const pagesById = useMemo(() => new Map([
+    ...findings.filter((f) => f.kind !== 'region').map((f) => [f.id, findingPages(f)] as const),
+    ...doc.regions.map((r) => [`region:${r.id}`, pageRange(r.from, r.to)] as const),
+  ]), [findings, doc.regions]);
+  const allPages = useMemo(() => sortedPages([...pagesById.values()].flat()), [pagesById]);
+  const logoMatches = logoSearch?.status === 'done'
+    ? logoSearch.matches.filter(({ page, rect }) => !doc.regions.some((r) => r.from <= page && page <= r.to && coverage(rect, r.rect) >= 0.9))
+    : [];
+  const logoPages = sortedPages(logoMatches.map((m) => m.page));
+  const focusedPages = focus.id === 'logo-matches' ? logoPages : focus.id ? pagesById.get(focus.id) ?? [] : [];
+  const navPages = focusedPages.length > 1 ? focusedPages : allPages;
+  const navIndex = focus.page === undefined ? -1 : navPages.indexOf(focus.page);
+  const navigate = (step: number) => {
+    const page = navPages[navIndex + step];
+    if (page) locate(focusedPages.length > 1 ? focus.id : null, page);
+  };
+  const locate = (id: string | null, page = id ? pagesById.get(id)?.[0] : undefined) => {
+    setView('original');
+    setFocus((f) => ({ id, page, tick: f.tick + 1 }));
+  };
+  const revealPreview = () => {
+    const preview = previewRef.current;
+    if (!preview) return;
+    const top = preview.getBoundingClientRect().top;
+    if (top < 0 || top >= window.innerHeight) preview.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+  const rowFor = (id: string) => groupsRef.current?.querySelector<HTMLElement>(`[data-finding-id="${CSS.escape(id)}"]`);
+  const editRegion = (region: Region, page = region.from) => {
+    locate(`region:${region.id}`, page);
+    setDrawing(false);
+    setPending({ page, rect: region.rect, from: region.from, to: region.to, regionId: region.id });
+  };
+  const editFinding = (id: string, page: number, rect: NormRect) => {
+    locate(id, page);
+    setDrawing(false);
+    setPending({ page, rect, from: page, to: page, findingId: id });
+  };
+  const pickPdf = (id: string, page: number, rect: NormRect) => {
+    const region = regionFor(id);
+    if (region) editRegion(region, page);
+    else if (findingById.get(id)?.removable) editFinding(id, page, rect);
+    else locate(id, page);
+  };
+  const acceptLogos = () => {
+    const regions: Region[] = [];
+    for (const { page, rect } of logoMatches) {
+      const previous = regions.find((r) => r.to === page - 1 && r.rect.x === rect.x && r.rect.y === rect.y && r.rect.w === rect.w && r.rect.h === rect.h);
+      if (previous) previous.to = page;
+      else regions.push(newRegion(rect, page, page));
+    }
+    if (regions.length) onRegions([...doc.regions, ...regions]);
+    clearLogoSearch();
+  };
+  const onGroupKey = (e: KeyboardEvent) => {
+    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('input:not([type="checkbox"]), textarea, select, [contenteditable="true"]')) return;
+    const row = target.closest<HTMLElement>('[data-finding-id]');
+    if (e.key === 'Enter' && row && (target === row || target.matches('input[type="checkbox"]'))) {
+      const id = row.dataset.findingId!;
+      if (findingById.get(id)?.removable) {
+        e.preventDefault();
+        if (!e.repeat) set([id], !sel.has(id));
+      }
+      return;
+    }
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    const rows = Array.from(groupsRef.current!.querySelectorAll<HTMLElement>('details[open] [data-finding-id]'));
+    if (!rows.length) return;
+    e.preventDefault();
+    const index = row ? rows.indexOf(row) : e.key === 'ArrowDown' ? -1 : rows.length;
+    const next = rows[index + (e.key === 'ArrowDown' ? 1 : -1)];
+    if (!next) return;
+    next.focus({ preventScroll: true });
+    next.scrollIntoView({ block: 'nearest' });
+    locate(next.dataset.findingId!);
+  };
 
   return (
     <section class="panel" data-testid="findings-panel">
@@ -162,7 +282,8 @@ export function FindingsPanel({ doc, onSelect, onRegions, exporting, onClean, on
           {doc.output && <CleanResult output={doc.output} warnings={doc.result?.warnings ?? []} onDownloadAgain={onDownloadAgain} />}
 
           <div class={hasPreview ? 'split' : ''}>
-          <div class="groups">
+          <div class="groups" ref={groupsRef} tabIndex={0} role="region" aria-label="標註清單" onKeyDown={onGroupKey}>
+            {(findings.length > 0 || doc.regions.length > 0) && <p class="finding-keys muted small">↑／↓ 切換標註，Enter 勾選或取消</p>}
             {findings.length === 0 && <NoFindings pdf />}
             {isPdf && doc.regions.length > 0 && (
               <details class="group" open data-group="region">
@@ -185,8 +306,12 @@ export function FindingsPanel({ doc, onSelect, onRegions, exporting, onClean, on
                       focused={focus.id === `region:${r.id}`}
                       onToggle={(v) => set([`region:${r.id}`], v)}
                       onRange={(from, to) => updateRegion(r.id, { from, to })}
-                      onLocate={() => (setView('original'), locate(`region:${r.id}`))}
-                      onDelete={() => onRegions(doc.regions.filter((x) => x.id !== r.id))}
+                      onLocate={() => { locate(`region:${r.id}`); revealPreview(); }}
+                      onEdit={() => { editRegion(r); revealPreview(); }}
+                      onDelete={() => {
+                        if (pending?.regionId === r.id) cancelEdit();
+                        onRegions(doc.regions.filter((x) => x.id !== r.id));
+                      }}
                     />
                   ))}
                 </ul>
@@ -215,23 +340,28 @@ export function FindingsPanel({ doc, onSelect, onRegions, exporting, onClean, on
                     {g.hint && <span class="group-hint">{g.hint}</span>}
                   </summary>
                   <ul class="findings">
-                    {items.map((f) => (
-                      <FindingRow
-                        key={f.id}
-                        f={f}
-                        checked={sel.has(f.id)}
-                        focused={focus.id === f.id}
-                        onToggle={(v) => set([f.id], v)}
-                        onLocate={(isPdf && f.page) || previewIds.has(f.id) ? () => (setView('original'), locate(f.id)) : undefined}
-                      />
-                    ))}
+                    {items.map((f) => {
+                      const page = (focus.id === f.id ? focus.page : undefined) ?? pagesById.get(f.id)?.[0];
+                      const rect = page ? findingRects(f, page)?.[0] : undefined;
+                      return (
+                        <FindingRow
+                          key={f.id}
+                          f={f}
+                          checked={sel.has(f.id)}
+                          focused={focus.id === f.id}
+                          onToggle={(v) => set([f.id], v)}
+                          onLocate={(isPdf && page) || previewIds.has(f.id) ? () => { locate(f.id); revealPreview(); } : undefined}
+                          onEdit={isPdf && f.removable && page && rect ? () => { editFinding(f.id, page, rect); revealPreview(); } : undefined}
+                        />
+                      );
+                    })}
                   </ul>
                 </details>
               );
             })}
           </div>
           {hasPreview && (
-            <aside class="preview-col">
+            <aside class="preview-col" ref={previewRef}>
               <div class="preview-head">
                 <span class="muted">
                   預覽
@@ -261,22 +391,41 @@ export function FindingsPanel({ doc, onSelect, onRegions, exporting, onClean, on
                     <button type="button" role="tab" aria-selected={view === 'original'} class={view === 'original' ? 'on' : ''} onClick={() => setView('original')}>
                       原始
                     </button>
-                    <button type="button" role="tab" aria-selected={view === 'clean'} class={view === 'clean' ? 'on' : ''} onClick={() => setView('clean')} data-testid="view-clean">
+                    <button type="button" role="tab" aria-selected={view === 'clean'} class={view === 'clean' ? 'on' : ''} onClick={() => { cancelEdit(); setView('clean'); }} data-testid="view-clean">
                       清除後
                     </button>
                   </div>
                 )}
               </div>
-              {isPdf && drawing && !pending && <p class="draw-hint">在任一頁上<b>按住拖曳</b>，框出要移除的範圍（Esc 取消）</p>}
-              {isPdf && pending && (
+              {showRegions && navPages.length > 0 && (
+                <div class="annotation-pages" role="group" aria-label="標註頁面">
+                  <button type="button" disabled={navIndex <= 0} onClick={() => navigate(-1)}>上一標註頁</button>
+                  <span class="muted small" aria-live="polite" data-testid="annotation-page">
+                    {navIndex >= 0 ? `第 ${focus.page} 頁（${navIndex + 1} / ${navPages.length}）` : `${navPages.length} 個標註頁`}
+                  </span>
+                  <button type="button" disabled={navIndex >= navPages.length - 1} onClick={() => navigate(1)}>下一標註頁</button>
+                </div>
+              )}
+              {showRegions && drawing && <p class="draw-hint">在預覽上<b>按住拖曳</b>，框出要移除的範圍（Esc 取消）</p>}
+              {showRegions && pending && (
                 <form
                   class="pending-bar"
                   data-testid="pending-bar"
                   onSubmit={(e) => {
                     e.preventDefault();
-                    addPending();
+                    savePending();
                   }}
                 >
+                  {pending.findingId && (
+                    <div class="region-edit-heading">
+                      <b>編輯自動標註</b>
+                      <label class="selection-toggle">
+                        <input type="checkbox" checked={sel.has(pending.findingId)} onChange={(e) => set([pending.findingId!], e.currentTarget.checked)} /> 勾選移除
+                      </label>
+                      <span class="small muted">儲存手動範圍時，原自動標註會取消勾選。</span>
+                    </div>
+                  )}
+                  {pending.regionId && <b class="region-edit-heading">編輯框選區域</b>}
                   <span>
                     套用到 第{' '}
                     <input type="number" min={1} max={pageCount} value={pending.from} onInput={(e) => setPending({ ...pending, from: Number(e.currentTarget.value) })} aria-label="起始頁" data-testid="pending-from" /> 頁 到 第{' '}
@@ -295,33 +444,61 @@ export function FindingsPanel({ doc, onSelect, onRegions, exporting, onClean, on
                     </button>
                   </span>
                   <span class="pending-actions">
-                    <button type="button" onClick={() => setPending(null)}>
+                    {(pending.regionId || pending.findingId) && (
+                      <button type="button" disabled={drawing} onClick={() => setDrawing(true)} data-testid="region-redraw">重框範圍</button>
+                    )}
+                    <button type="button" onClick={cancelEdit}>
                       取消
                     </button>
-                    <button type="submit" class="primary" data-testid="pending-add">
-                      ✂️ 加入區域
+                    <button type="submit" class="primary" disabled={drawing || !!doc.rescanning} data-testid="pending-add">
+                      {pending.regionId || pending.findingId ? '儲存區域' : '加入區域'}
                     </button>
                   </span>
                 </form>
               )}
+              {showRegions && logoSearch && (
+                <div class="logo-search" data-testid="logo-search">
+                  <span role="status">
+                    {logoSearch.status === 'searching'
+                      ? '正在其他頁面尋找相似 Logo…'
+                      : logoSearch.status === 'error'
+                        ? '相似 Logo 搜尋失敗。'
+                        : logoMatches.length
+                          ? `在 ${logoPages.length} 頁找到 ${logoMatches.length} 個相似區域。要一起加入移除清單嗎？`
+                          : '其他頁面沒有可加入的相似區域。'}
+                    {logoSearch.status === 'done' && logoSearch.skipped > 0 && ` 有 ${logoSearch.skipped} 頁無法比對。`}
+                  </span>
+                  {logoMatches.length > 0 && (
+                    <>
+                      <button type="button" onClick={() => locate('logo-matches', logoPages[0])}>查看候選區域</button>
+                      <button type="button" class="primary" disabled={!!doc.rescanning || exporting} onClick={acceptLogos}>一起加入</button>
+                    </>
+                  )}
+                  <button type="button" onClick={clearLogoSearch}>{logoSearch.status === 'searching' ? '停止搜尋' : logoMatches.length ? '略過' : '關閉'}</button>
+                </div>
+              )}
               {isPdf ? (
               <PdfPreview
+                key={view}
                 bytes={previewBytes!}
                 findings={view === 'original' ? findings : []}
                 selected={sel}
                 focusId={view === 'original' ? focus.id : null}
+                focusPage={view === 'original' ? focus.page : undefined}
                 focusTick={focus.tick}
-                onPick={(id) => {
-                  locate(id);
-                  document.querySelector(`[data-finding-id="${CSS.escape(id)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                }}
+                onPick={pickPdf}
                 regions={showRegions ? doc.regions : []}
                 regionState={regionState}
                 drawing={drawing && showRegions}
                 pending={showRegions ? pending : null}
+                logoMatches={showRegions ? logoMatches : undefined}
                 onDrawn={(page, rect) => {
                   setDrawing(false);
-                  setPending({ page, rect, from: page, to: page });
+                  setPending((p) => {
+                    if (!p) return { page, rect, from: page, to: page };
+                    const range = p.from === p.page && p.to === p.page ? { from: page, to: page } : {};
+                    return { ...p, ...range, page, rect, redrawn: true };
+                  });
                 }}
               />
               ) : (
@@ -332,7 +509,7 @@ export function FindingsPanel({ doc, onSelect, onRegions, exporting, onClean, on
                   focusTick={focus.tick}
                   onPick={(id) => {
                     locate(id);
-                    document.querySelector(`[data-finding-id="${CSS.escape(id)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    rowFor(id)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
                   }}
                 />
               )}
@@ -371,20 +548,23 @@ interface RegionRowProps {
   onToggle: (v: boolean) => void;
   onRange: (from: number, to: number) => void;
   onLocate: () => void;
+  onEdit: () => void;
   onDelete: () => void;
 }
 
-function RegionRow({ index, region, pageCount, stats, finding, checked, updating, focused, onToggle, onRange, onLocate, onDelete }: RegionRowProps) {
+function RegionRow({ index, region, pageCount, stats, finding, checked, updating, focused, onToggle, onRange, onLocate, onEdit, onDelete }: RegionRowProps) {
   const warnings = stats ? regionWarnings(stats) : [];
   return (
-    <li class={`finding region-row${finding && !checked ? ' kept' : ''}${focused ? ' focused' : ''}`} data-finding-id={`region:${region.id}`} data-testid="region-row">
+    <li class={`finding region-row${finding && !checked ? ' kept' : ''}${focused ? ' focused' : ''}`} tabIndex={-1} data-finding-id={`region:${region.id}`} data-testid="region-row">
       <div class="region-line">
         {finding ? (
-          <input type="checkbox" checked={checked} onChange={(e) => onToggle(e.currentTarget.checked)} aria-label={`框選區域 ${index}`} />
+          <label class="selection-toggle">
+            <input type="checkbox" checked={checked} onChange={(e) => onToggle(e.currentTarget.checked)} aria-label={`框選區域 ${index}`} />
+            <b>區域 {index}</b>
+          </label>
         ) : (
-          <span class="nocheck">ℹ️</span>
+          <b>ℹ️ 區域 {index}</b>
         )}
-        <b>區域 {index}</b>
         <span class="region-range">
           第{' '}
           <input type="number" min={1} max={pageCount} value={region.from} onChange={(e) => onRange(Number(e.currentTarget.value), region.to)} aria-label={`區域 ${index} 起始頁`} />
@@ -393,6 +573,9 @@ function RegionRow({ index, region, pageCount, stats, finding, checked, updating
         </span>
         <button type="button" class="locate" onClick={onLocate} title={`在預覽中顯示位置（${rangeLabel(region)}）`}>
           📍 定位
+        </button>
+        <button type="button" class="icon-btn" onClick={onEdit} aria-label={`編輯區域 ${index}`}>
+          編輯
         </button>
         <button type="button" class="icon-btn" onClick={onDelete} aria-label={`刪除區域 ${index}`} title="刪除這個區域">
           🗑
@@ -473,38 +656,34 @@ interface RowProps {
   focused: boolean;
   onToggle: (v: boolean) => void;
   onLocate?: () => void;
+  onEdit?: () => void;
 }
 
-function FindingRow({ f, checked, focused, onToggle, onLocate }: RowProps) {
+function FindingRow({ f, checked, focused, onToggle, onLocate, onEdit }: RowProps) {
   const ctx = f.context ?? { before: '', match: f.matchText, after: '' };
   return (
-    <li class={`finding${f.removable ? '' : ' report'}${f.removable && !checked ? ' kept' : ''}${focused ? ' focused' : ''}`} data-finding-id={f.id} data-requires-review={f.requiresReview || undefined}>
-      <label>
-        {f.removable ? <input type="checkbox" checked={checked} onChange={(e) => onToggle(e.currentTarget.checked)} /> : <span class="nocheck">ℹ️</span>}
-        <span class="snippet">
-          {f.thumbnail && <img class="thumb" src={f.thumbnail} alt="" />}
-          <span class="ctx">{ctx.before}</span>
-          <mark>{ctx.match}</mark>
-          <span class="ctx">{ctx.after}</span>
-        </span>
+    <li class={`finding${f.removable ? '' : ' report'}${f.removable && !checked ? ' kept' : ''}${focused ? ' focused' : ''}`} tabIndex={-1} data-finding-id={f.id} data-requires-review={f.requiresReview || undefined}>
+      <div class="finding-line">
+        <label class="selection-toggle">
+          {f.removable ? <input type="checkbox" checked={checked} onChange={(e) => onToggle(e.currentTarget.checked)} /> : <span class="nocheck">ℹ️</span>}
+          <span class="snippet">
+            {f.thumbnail && <img class="thumb" src={f.thumbnail} alt="" />}
+            <span class="ctx">{ctx.before}</span>
+            <mark>{ctx.match}</mark>
+            <span class="ctx">{ctx.after}</span>
+          </span>
+        </label>
         <span class="where">
           {onLocate ? (
-            <button
-              type="button"
-              class="locate"
-              onClick={(e) => {
-                e.preventDefault();
-                onLocate();
-              }}
-              title="在預覽中顯示位置"
-            >
+            <button type="button" class="locate" onClick={onLocate} title="在預覽中顯示位置">
               📍 {f.where}
             </button>
           ) : (
             f.where
           )}
+          {onEdit && <button type="button" class="icon-btn" onClick={onEdit}>編輯</button>}
         </span>
-      </label>
+      </div>
       {(f.note || (f.removable && !checked)) && (
         <p class="note">
           {f.removable && !checked && <span class="tag keep">例外・保留</span>}

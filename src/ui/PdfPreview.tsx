@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { Finding, NormRect, Region } from '../core/types';
 import { openForPreview, renderPage, type OpenedPdf, type PdfJsDoc } from '../formats/pdf/render';
+import type { LogoMatch } from './logoSearch';
 
 export type RegionState = 'on' | 'off' | 'empty';
 
@@ -10,9 +11,10 @@ interface Props {
   findings: Finding[];
   selected: Set<string>;
   focusId: string | null;
+  focusPage?: number;
   /** bump to re-trigger the flash on the same finding */
   focusTick: number;
-  onPick?: (id: string) => void;
+  onPick?: (id: string, page: number, rect: NormRect) => void;
   /** user-drawn removal regions, drawn on every page of their range */
   regions?: Region[];
   regionState?: (r: Region) => RegionState;
@@ -20,7 +22,8 @@ interface Props {
   drawing?: boolean;
   onDrawn?: (page: number, rect: NormRect) => void;
   /** region being drawn / configured (not yet added) */
-  pending?: { rect: NormRect; from: number; to: number } | null;
+  pending?: { rect: NormRect; from: number; to: number; regionId?: string; findingId?: string } | null;
+  logoMatches?: LogoMatch[];
 }
 
 interface PageInfo {
@@ -31,14 +34,12 @@ interface PageInfo {
 interface Spot {
   f: Finding;
   rects: NormRect[];
-  /** first page of this finding: carries the locate anchor */
-  anchor: boolean;
 }
 
 const pct = (r: NormRect) => ({ left: `${r.x * 100}%`, top: `${r.y * 100}%`, width: `${r.w * 100}%`, height: `${r.h * 100}%` });
 
 /** Scrollable stack of rendered PDF pages with highlight boxes; renders pages lazily as they scroll into view. */
-export function PdfPreview({ bytes, findings, selected, focusId, focusTick, onPick, regions = [], regionState, drawing, onDrawn, pending }: Props) {
+export function PdfPreview({ bytes, findings, selected, focusId, focusPage, focusTick, onPick, regions = [], regionState, drawing, onDrawn, pending, logoMatches }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const [doc, setDoc] = useState<PdfJsDoc | null>(null);
   const [pages, setPages] = useState<PageInfo[]>([]);
@@ -87,33 +88,42 @@ export function PdfPreview({ bytes, findings, selected, focusId, focusTick, onPi
 
   // scroll to focused finding / region
   useEffect(() => {
-    if (!focusId || !host.current) return;
-    const f = findings.find((x) => x.id === focusId);
-    const region = regions.find((r) => `region:${r.id}` === focusId);
-    const page = f?.highlights?.[0]?.page ?? f?.page ?? region?.from;
-    if (!page) return;
-    const pageEl = host.current.querySelector<HTMLElement>(`[data-page="${page}"]`);
+    const el = host.current;
+    if (!focusPage || !el) return;
+    const pageEl = el.querySelector<HTMLElement>(`[data-page="${focusPage}"]`);
     if (!pageEl) return;
-    const box = host.current.querySelector<HTMLElement>(`[data-hl="${CSS.escape(focusId)}"]`);
-    (box ?? pageEl).scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const selector = focusId ? `[data-hl="${CSS.escape(focusId)}"]` : '[data-hl]';
+    const box = pageEl.querySelector<HTMLElement>(`.pending${selector}`) ?? pageEl.querySelector<HTMLElement>(selector);
+    const target = (box ?? pageEl).getBoundingClientRect();
+    el.scrollTo({ top: el.scrollTop + target.top - el.getBoundingClientRect().top - (el.clientHeight - target.height) / 2, behavior: 'smooth' });
     if (box) {
       box.classList.remove('flash');
       void box.offsetWidth; // restart animation
       box.classList.add('flash');
     }
-  }, [focusId, focusTick, pages.length]);
+  }, [focusId, focusPage, focusTick, doc, width]);
 
-  const byPage = new Map<number, Spot[]>();
-  for (const f of findings) {
-    if (f.kind === 'region') continue; // drawn from `regions`
-    const spots = f.highlights ?? (f.page && f.rects?.length ? [{ page: f.page, rects: f.rects }] : []);
-    spots.forEach((h, i) => {
-      const list = byPage.get(h.page);
-      const spot = { f, rects: h.rects, anchor: i === 0 };
-      if (list) list.push(spot);
-      else byPage.set(h.page, [spot]);
-    });
-  }
+  const byPage = useMemo(() => {
+    const spots = new Map<number, Spot[]>();
+    for (const f of findings) {
+      if (f.kind === 'region') continue;
+      for (const h of f.highlights ?? (f.page && f.rects?.length ? [{ page: f.page, rects: f.rects }] : [])) {
+        const list = spots.get(h.page) ?? [];
+        list.push({ f, rects: h.rects });
+        spots.set(h.page, list);
+      }
+    }
+    return spots;
+  }, [findings]);
+  const matchesByPage = useMemo(() => {
+    const matches = new Map<number, NormRect[]>();
+    for (const { page, rect } of logoMatches ?? []) {
+      const list = matches.get(page) ?? [];
+      list.push(rect);
+      matches.set(page, list);
+    }
+    return matches;
+  }, [logoMatches]);
 
   return (
     <div class={`pdf-preview${drawing ? ' drawing' : ''}`} ref={host} data-testid="pdf-preview">
@@ -125,36 +135,41 @@ export function PdfPreview({ bytes, findings, selected, focusId, focusTick, onPi
           const n = i + 1;
           return (
             <Page key={i} doc={doc} n={n} info={p} width={width - 4}>
-              {(byPage.get(n) ?? []).flatMap(({ f, rects, anchor }) =>
+              {(byPage.get(n) ?? []).flatMap(({ f, rects }) =>
                 rects.map((r, k) => (
                   <button
                     type="button"
                     key={`${f.id}:${k}`}
-                    data-hl={anchor && k === 0 ? f.id : undefined}
+                    data-hl={f.id}
                     class={`hl${selected.has(f.id) ? '' : ' kept'}`}
                     style={pct(r)}
-                    title={`${f.matchText}・${f.where}${selected.has(f.id) ? '・將被移除' : '・保留'}`}
-                    onClick={() => onPick?.(f.id)}
+                    title={`${f.matchText}・${f.where}${selected.has(f.id) ? '・將被移除' : '・保留'}${f.removable ? '（點擊編輯）' : ''}`}
+                    onClick={() => onPick?.(f.id, n, r)}
                   />
                 )),
               )}
               {regions.map((r, idx) =>
-                n >= Math.min(r.from, r.to) && n <= Math.max(r.from, r.to) ? (
+                r.id !== pending?.regionId && n >= r.from && n <= r.to ? (
                   <button
                     type="button"
                     key={`region:${r.id}`}
-                    data-hl={n === Math.min(r.from, r.to) ? `region:${r.id}` : undefined}
+                    data-hl={`region:${r.id}`}
                     data-region={r.id}
                     class={`region-box ${regionState?.(r) ?? 'on'}`}
                     style={pct(r.rect)}
-                    title={`框選區域 ${idx + 1}`}
-                    onClick={() => onPick?.(`region:${r.id}`)}
+                    title={`編輯框選區域 ${idx + 1}`}
+                    onClick={() => onPick?.(`region:${r.id}`, n, r.rect)}
                   >
                     <span class={`region-tag${r.rect.y < 0.05 ? ' below' : ''}`}>✂️ {idx + 1}</span>
                   </button>
                 ) : null,
               )}
-              {pending && n >= Math.min(pending.from, pending.to) && n <= Math.max(pending.from, pending.to) && <div class="region-box pending" style={pct(pending.rect)} data-testid="pending-region" />}
+              {(matchesByPage.get(n) ?? []).map((r, k) => (
+                <div key={k} class="region-box logo-match" style={pct(r)} data-hl="logo-matches" data-testid="logo-match" />
+              ))}
+              {pending && n >= Math.min(pending.from, pending.to) && n <= Math.max(pending.from, pending.to) && (
+                <div class="region-box pending" style={pct(pending.rect)} data-hl={pending.regionId ? `region:${pending.regionId}` : pending.findingId} data-testid="pending-region" />
+              )}
               {drawing && <DrawLayer onDone={(rect) => onDrawn?.(n, rect)} />}
             </Page>
           );

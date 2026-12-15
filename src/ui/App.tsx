@@ -111,11 +111,12 @@ export function App() {
 
   /** Regions changed → re-scan this document in the background; the panel and preview stay in place. */
   const setRegions = useCallback(
-    (key: string, regions: Region[]) => {
+    (key: string, regions: Region[], replaceFinding?: string) => {
       const doc = docsRef.current.find((d) => d.key === key);
       if (!doc?.bytes || !doc.format) return;
       const next = { ...doc, regions };
-      patch(key, { regions, rescanning: true, output: undefined, status: 'ready' });
+      const selected = replaceFinding ? new Set([...doc.selected].filter((id) => id !== replaceFinding)) : doc.selected;
+      patch(key, { regions, selected, rescanning: true, output: undefined, status: 'ready' });
       // the user may tick / untick findings while this runs: merge against the selection as it is when it finishes
       const latest = () => {
         const d = docsRef.current.find((x) => x.key === key);
@@ -348,9 +349,10 @@ export function App() {
               </section>
             ) : (
               <FindingsPanel
+                key={active.key}
                 doc={active}
                 onSelect={(ids) => patch(active.key, { selected: ids, output: undefined, status: 'ready' })}
-                onRegions={(regions) => setRegions(active.key, regions)}
+                onRegions={(regions, replaceFinding) => setRegions(active.key, regions, replaceFinding)}
                 exporting={!!busy}
                 onClean={() => guarded(() => void runExport(active.key))}
                 onDownloadAgain={() => active.output && download(reserveName(active.output.name, downloadNames.current), active.output.bytes)}

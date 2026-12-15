@@ -208,7 +208,7 @@ function occurrences(doc: PDFDocument, scan: PdfTextScan, p: ImagePlacement, mem
  * "The same image" is the same XObject OR an identical-looking copy (`imageFingerprint`) — generators often embed the
  * logo once per page.
  */
-export async function scanPdfImages(doc: PDFDocument, scan: PdfTextScan, ctx: ScanContext): Promise<Candidate[]> {
+export async function scanPdfImages(doc: PDFDocument, scan: PdfTextScan, ctx: ScanContext) {
   const byRef = new Map<string, ImagePlacement[]>();
   for (const p of scan.result.images) {
     const pause = ctx.checkpoint?.();
@@ -236,6 +236,7 @@ export async function scanPdfImages(doc: PDFDocument, scan: PdfTextScan, ctx: Sc
   }
   const memo = new Map<string, Placement[]>();
   const out: Candidate[] = [];
+  const rectsByPage: Record<number, NormRect[]> = {};
   for (const [key, placements] of groups) {
     const pause = ctx.checkpoint?.();
     if (pause) await pause;
@@ -246,6 +247,7 @@ export async function scanPdfImages(doc: PDFDocument, scan: PdfTextScan, ctx: Sc
     const rect = quadRect(doc, first);
     const area = rect.w * rect.h;
     if (area > 0.5 || area < 0.0004) continue;
+    for (const o of occ) (rectsByPage[o.page] ??= []).push(o.rect);
     const band = rect.y + rect.h < 0.16 ? 'header' : rect.y > 0.86 ? 'footer' : null;
     const cover = !band && first.page === 1 && rect.y < 0.35 && area < 0.12;
 
@@ -290,7 +292,7 @@ export async function scanPdfImages(doc: PDFDocument, scan: PdfTextScan, ctx: Sc
       },
     });
   }
-  return out;
+  return { candidates: out, rectsByPage };
 }
 
 /** Image XObjects every interpreted placement of which is deleted or replaced (logo findings, regions, pixel erasure). */
