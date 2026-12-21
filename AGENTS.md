@@ -18,7 +18,7 @@ npm run build          # 產出 dist/index.html（含自動 OCR，可直接用 f
 npm run e2e            # 對 dist/index.html 跑 Playwright 冒煙測試（需先 build）
 npm run e2e:ocr        # 對同一個 dist/index.html 驗證自動 OCR（需先 build）
 npm run fixtures       # 重新產生 tests/fixtures/ 下的樣本文件（需 python3 + LibreOffice + PIL）
-npm run release        # 產出 release/EraserPanda.html 與 .sha256（發版時一併提交）
+npm run release        # 產出 release/呼Panda.html 與 .sha256（發版時一併提交）
 ```
 
 ## 不可違反的原則

@@ -45,6 +45,8 @@ describe('audit report', () => {
   it('never includes surrounding document content', () => {
     expect(reportCsv([file])).not.toContain('SECRET DOCUMENT CONTENT');
     expect(reportJson([file])).not.toContain('SECRET DOCUMENT CONTENT');
-    expect(JSON.parse(reportJson([file])).files[0].removed[0]).toEqual({ kind: 'text', location: 'header', where: '頁首 1', text: 'Confidential', confidence: 'high' });
+    const report = JSON.parse(reportJson([file]));
+    expect(report.tool).toBe('呼Panda');
+    expect(report.files[0].removed[0]).toEqual({ kind: 'text', location: 'header', where: '頁首 1', text: 'Confidential', confidence: 'high' });
   });
 });

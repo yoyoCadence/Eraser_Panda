@@ -2,12 +2,13 @@ import { createHash } from 'crypto';
 import { readdirSync, readFileSync } from 'fs';
 import { describe, expect, it } from 'vitest';
 
-const file = 'EraserPanda.html';
+const file = '呼Panda.html';
 const html = `release/${file}`;
 
 describe('standalone release', () => {
   it('ships one HTML entry point', () => {
     expect(readdirSync('release').filter((name) => name.endsWith('.html'))).toEqual([file]);
+    expect(readFileSync(html, 'utf8')).toContain('<title>呼Panda</title>');
   });
 
   it('ships a checksum that matches it (security reviewers verify the download against it)', () => {

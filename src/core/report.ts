@@ -17,7 +17,7 @@ export interface ReportFile {
   rawResidual: number;
 }
 
-export const TOOL = 'Eraser Panda';
+export const TOOL = '呼Panda';
 
 /** Hex SHA-256 via WebCrypto; undefined when unavailable (non-secure context). */
 export async function sha256(bytes: Uint8Array): Promise<string | undefined> {

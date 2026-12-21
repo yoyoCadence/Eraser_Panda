@@ -2,7 +2,7 @@ import { zipSync } from 'fflate';
 import { detectFormat } from '../core/fileType';
 import { outputFileName, scanFileName } from '../core/fileName';
 import { compileRules } from '../core/matcher';
-import { sha256, type ReportFile } from '../core/report';
+import { sha256, TOOL, type ReportFile } from '../core/report';
 import { rawScan, type RawHit } from '../verify/raw';
 import type { FormatId, Region, ScanContext, ScanResult } from '../core/types';
 import { handlerFor } from '../formats';
@@ -281,7 +281,7 @@ export function exportZip(outputs: CleanOutput[]): { name: string; bytes: Uint8A
   const files = Object.fromEntries<[Uint8Array, { level: 0 }]>(outputs.map((o) => [o.name, [o.bytes, { level: 0 }]]));
   const d = new Date();
   const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
-  return { name: `EraserPanda_clean_${stamp}.zip`, bytes: zipSync(files) };
+  return { name: `${TOOL}_clean_${stamp}.zip`, bytes: zipSync(files) };
 }
 
 function errorMessage(e: unknown): string {

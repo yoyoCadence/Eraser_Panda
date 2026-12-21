@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { buildRules, loadSettings, saveSettings, type Settings } from '../core/settings';
-import { reportCsv, reportJson } from '../core/report';
+import { reportCsv, reportJson, TOOL } from '../core/report';
 import type { Region, ScanContext } from '../core/types';
 import pandaMark from './assets/panda-mark.png';
 import { BusyOverlay, formatElapsed, type Busy } from './BusyOverlay';
@@ -238,7 +238,7 @@ export function App() {
     <div class="app">
       <header class="topbar">
         <h1>
-          <img class="brand-mark" src={pandaMark} alt="" /> Eraser Panda
+          <img class="brand-mark" src={pandaMark} alt="" /> {TOOL}
         </h1>
         <span class="tagline">文件分級標籤 / Logo / 敏感度 metadata 一鍵清除</span>
         <button type="button" class="ghost" onClick={() => setSettingsOpen(true)} data-testid="open-settings">
@@ -320,10 +320,10 @@ export function App() {
               <div class="report-box">
                 <span class="muted small">處理報告（稽核紀錄，只含標籤字眼與位置）</span>
                 <div class="report-actions">
-                  <button type="button" onClick={() => download(`EraserPanda_report_${stamp()}.csv`, new TextEncoder().encode(reportCsv(reports)), 'text/csv')} data-testid="report-csv">
+                  <button type="button" onClick={() => download(`${TOOL}_report_${stamp()}.csv`, new TextEncoder().encode(reportCsv(reports)), 'text/csv')} data-testid="report-csv">
                     📄 CSV
                   </button>
-                  <button type="button" onClick={() => download(`EraserPanda_report_${stamp()}.json`, new TextEncoder().encode(reportJson(reports)), 'application/json')}>
+                  <button type="button" onClick={() => download(`${TOOL}_report_${stamp()}.json`, new TextEncoder().encode(reportJson(reports)), 'application/json')}>
                     🧾 JSON
                   </button>
                 </div>
@@ -463,7 +463,7 @@ export function App() {
       </dialog>
 
       <footer class="appfoot">
-        Eraser Panda v{__APP_VERSION__}・所有處理都在你的瀏覽器內完成，頁面不會連上網路・原始碼：github.com/yoyoCadence/Eraser_Panda
+        {TOOL} v{__APP_VERSION__}・所有處理都在你的瀏覽器內完成，頁面不會連上網路・原始碼：github.com/yoyoCadence/Eraser_Panda
       </footer>
 
       <SettingsDialog

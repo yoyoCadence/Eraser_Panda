@@ -1,4 +1,4 @@
-# 給資安審查者：如何自行驗證 Eraser Panda
+# 給資安審查者：如何自行驗證呼Panda
 
 這份文件寫給要核准（或拒絕）本工具的資安 / 法遵人員。每一項都附上**你自己就能做的檢查方法**，不需要相信作者的說法。
 
@@ -30,7 +30,7 @@ connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'
 - `default-src 'none'` 加上只允許 `data:` / `blob:`：不能從任何網址載入腳本、圖片或字型。
 - 頁面上沒有任何指向外部網址的連結。
 
-**自行檢查：** 用文字編輯器打開 `EraserPanda.html`，第 10–13 行即是上面這段設定。
+**自行檢查：** 用文字編輯器打開 `呼Panda.html`，搜尋 `Content-Security-Policy`。
 
 ### 2.2 內嵌的函式庫
 
@@ -58,11 +58,11 @@ script-src 'unsafe-inline' blob: 'wasm-unsafe-eval'
 
 單一 HTML 檔很容易被複製、轉傳、修改。CSP 也寫在同一個檔案裡，被改過的副本可以把 CSP 和上傳程式一起加進去。所以**只信任雜湊值相符的檔案**。
 
-- 每次發佈，`release/EraserPanda.html.sha256` 都會記錄該版本的 SHA-256，單元測試會比對發行檔與雜湊值。
+- 每次發佈，`release/呼Panda.html.sha256` 都會記錄該版本的 SHA-256，單元測試會比對發行檔與雜湊值。
 - 驗證方式：
-  - Windows：`certutil -hashfile EraserPanda.html SHA256`
-  - macOS / Linux：`shasum -a 256 EraserPanda.html`
-  - 把結果和 `EraserPanda.html.sha256` 的內容（或你核准時記下的值）比對。不一致就不要使用。
+  - Windows：`Get-FileHash -Algorithm SHA256 -LiteralPath '呼Panda.html'`
+  - macOS / Linux：`shasum -a 256 '呼Panda.html'`
+  - 把結果和 `呼Panda.html.sha256` 的內容（或你核准時記下的值）比對。不一致就不要使用。
 - 建議：核准時記下雜湊值，公司內部只從核准的位置發放該檔案。
 
 ## 4. 瀏覽器中會儲存什麼
