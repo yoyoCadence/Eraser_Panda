@@ -2,7 +2,7 @@
 const fs = require('fs');
 const crypto = require('crypto');
 fs.mkdirSync('release', { recursive: true });
-const name = 'EraserPanda.html';
+const name = '呼Panda.html';
 const html = fs.readFileSync('dist/index.html');
 const hash = crypto.createHash('sha256').update(html).digest('hex');
 fs.writeFileSync(`release/${name}`, html);

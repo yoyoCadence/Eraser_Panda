@@ -29,7 +29,7 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
   check('CSP allows WebAssembly (and only that more)', csp.includes("'wasm-unsafe-eval'") && csp.includes("connect-src 'none'") && !/https?:/.test(csp), csp);
 
   await page.goto(pathToFileURL(html).href);
-  check('single HTML opens as Eraser Panda', await page.title() === 'Eraser Panda' && await page.getByTestId('dropzone').isVisible());
+  check('single HTML opens as 呼Panda', await page.title() === '呼Panda' && await page.getByTestId('dropzone').isVisible());
 
   const mixed = await PDFDocument.load(fs.readFileSync(fixture));
   mixed.addPage().drawText('SECRET');

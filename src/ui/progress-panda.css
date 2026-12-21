@@ -1,5 +1,5 @@
 .progress-panda {
-  --scene-accent: #5488e9;
+  --scene-accent: #ed005c;
   --panda-row: 0%;
   --panda-duration: 0.76s;
   grid-area: panda;
@@ -14,19 +14,16 @@
 }
 
 .progress-panda[data-phase='rescan'] {
-  --scene-accent: #5aa894;
   --panda-row: -25%;
   --panda-duration: 2s;
 }
 
 .progress-panda[data-phase='bytes'] {
-  --scene-accent: #9472df;
   --panda-row: -50%;
   --panda-duration: 1.4s;
 }
 
 .progress-panda[data-phase='report'] {
-  --scene-accent: #d78b3e;
   --panda-row: -75%;
   --panda-duration: 2.4s;
 }

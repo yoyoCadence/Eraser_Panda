@@ -47,6 +47,9 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
 
   await page.goto('file://' + html);
   await page.getByTestId('dropzone').waitFor();
+  check('the tab, heading and footer use 呼Panda', await page.title() === '呼Panda' &&
+    (await page.getByRole('heading', { level: 1 }).innerText()).trim() === '呼Panda' &&
+    (await page.locator('.appfoot').innerText()).startsWith('呼Panda v'));
   check('the header, drop zone and browser tab share the new offline panda mark', await page.evaluate(() => {
     const mark = document.querySelector('.brand-mark');
     return mark.src.startsWith('data:image/png;') && mark.src === document.querySelector('.dz-icon').src &&
@@ -151,6 +154,7 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
   check('verification reports 0 residual', /重新掃描殘留\s*0/.test(resultText), resultText);
   check('raw residual shown (exception kept → expected)', /原始位元組殘留\s*\d/.test(resultText), resultText);
   const [reportDl] = await Promise.all([page.waitForEvent('download'), page.getByTestId('report-csv').click()]);
+  check('the audit report download uses 呼Panda', /^呼Panda_report_.*\.csv$/.test(reportDl.suggestedFilename()));
   const csv = fs.readFileSync(await reportDl.path(), 'utf8');
   check('audit report lists removed + kept items without document content', csv.includes('已移除') && csv.includes('保留（例外）') && !csv.includes('information about the plan'), csv.slice(0, 200));
   if (shots) await page.screenshot({ path: path.join(shots, '3-cleaned.png'), fullPage: true });
@@ -176,6 +180,7 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
 
   // ---- batch: ZIP of every cleanable file ----
   const [zipDl] = await Promise.all([page.waitForEvent('download'), page.getByTestId('clean-all').click()]);
+  check('the batch ZIP download uses 呼Panda', /^呼Panda_clean_\d{8}\.zip$/.test(zipDl.suggestedFilename()));
   const zip = unzipSync(new Uint8Array(fs.readFileSync(await zipDl.path())));
   check('ZIP contains both cleaned files', Object.keys(zip).sort().join(',') === 'sample_clean.docx,sample_clean.pptx', Object.keys(zip).join(','));
 

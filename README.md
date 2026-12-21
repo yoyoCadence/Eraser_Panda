@@ -1,4 +1,4 @@
-# Eraser Panda 🐼
+# 呼Panda 🐼
 
 **單一 HTML、100% 本機執行** 的文件去識別化小工具：找出並移除 PDF / Word / Excel / PowerPoint 中的
 分級標籤字眼（Confidential、Sensitive、Secret、機密…）、公司 Logo、敏感度標籤 metadata（Microsoft Purview `MSIP_Label_*`）、
@@ -11,7 +11,7 @@
 ![PDF 頁面預覽與高亮定位](docs/img/pdf.png)
 
 ## 使用方式
-1. 下載 [`release/EraserPanda.html`](release/EraserPanda.html)，用 Chrome / Edge 直接開啟（不需安裝、不需網路，可放在隨身碟）。
+1. 下載 [`release/呼Panda.html`](release/呼Panda.html)，用 Chrome / Edge 直接開啟（不需安裝、不需網路，可放在隨身碟）。
 2. 把文件拖進視窗（可一次多個，也可以拖整個資料夾）。PDF 內沒有文字層的掃描頁會自動啟動離線 OCR，畫面會顯示辨識進度。
 3. 檢視發現清單：點 📍 在預覽中看位置（跨頁的 Logo / 頁首每一頁都會標示）。**所有項目預設勾選清除**；偵測到分級警語或標記時會跳出提示，請確定檔案內容沒有敏感資訊、可以清除。要保留的例外取消勾選即可（或按「保留內文語句」）；「全選」與群組勾選框對所有項目一視同仁。批次匯出時，沒開過的檔案若含分級警語，會在同一個視窗一次列出。
 4. **PDF 沒抓到的東西可以自己框**：按預覽上方「✂️ 框選要移除的區域」，在頁面上拖曳出範圍，再選「第幾頁到第幾頁」——範圍內每一頁同一個位置的文字、圖片、向量圖形、註解都會被真正刪除。
@@ -40,7 +40,7 @@
 內建中 / 英 / 日 / 韓分級字眼，可在「⚙️ 關鍵字設定」加入公司名稱、專案代號、正規表示式，以及**上傳 Logo 樣本**做圖像比對；設定可匯出給同事共用。
 
 ## 為什麼可以信任
-給資安審查者的自行驗證方法見 [SECURITY.md](SECURITY.md)；每個版本的 SHA-256 在 `release/EraserPanda.html.sha256`。
+給資安審查者的自行驗證方法見 [SECURITY.md](SECURITY.md)；每個版本的 SHA-256 在 `release/呼Panda.html.sha256`。
 
 - **檔案不離開電腦**：頁面以 CSP `connect-src 'none'` 封鎖所有網路連線，所有程式碼內嵌在單一 HTML；自動化測試驗證零網路請求。
 - **真刪除**：PDF 不是蓋黑框，而是從內容串流移除字形；被刪除的物件、舊版本殘留會被垃圾回收。
@@ -62,5 +62,5 @@ npm run dev       # 開發
 npm run check     # typecheck + 單元測試 + 打包
 npm run e2e       # 對打包後的 HTML 跑 Playwright（file://、零網路）
 npm run e2e:ocr   # 驗證同一個 HTML 自動辨識掃描頁
-npm run release   # 產出 release/EraserPanda.html
+npm run release   # 產出 release/呼Panda.html
 ```
