@@ -498,6 +498,81 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
   const cleanLogos = await PDFDocumentLoadPages(fs.readFileSync(await logosDl.path()));
   check('accepted logo regions remove the actual image on each page', cleanLogos.every((content) => !content.includes('/Logo Do')));
 
+  // The source has no embedded image. Look for the same shape elsewhere, including inside a full-page scan.
+  const movedLogoPdf = await (async () => {
+    const { PDFDocument, PDFName, rgb } = require('pdf-lib');
+    const doc = await PDFDocument.create();
+    const width = 600, height = 420;
+    const marks = [[0, .17, .16, .70], [.25, 0, .48, .15], [.25, .35, .32, .22], [.61, .74, .39, .26], [.79, .06, .13, .44]];
+    function rectangles(page, x, y, scale, mirror = false) {
+      for (const [u, v, a, b] of marks) {
+        const w = 112 * scale;
+        const h = 58 * scale;
+        page.drawRectangle({ x: x + (mirror ? 1 - u - a : u) * w, y: height - y - (v + b) * h, width: a * w, height: b * h, color: rgb(.14, .14, .14) });
+      }
+    }
+    const first = doc.addPage([width, height]);
+    rectangles(first, 60, 50, 1);
+    const vectors = doc.addPage([width, height]);
+    rectangles(vectors, 355, 230, 1.35);
+    rectangles(vectors, 44, 155, .86);
+    const scan = doc.addPage([width, height]);
+    const pixels = new Uint8Array(width * height).fill(248);
+    for (const [u, v, a, b] of marks) {
+      const x = Math.round(185 + u * 83);
+      const y = Math.round(302 + v * 43);
+      for (let row = y; row < y + Math.round(b * 43); row++) {
+        pixels.fill(48, row * width + x, row * width + x + Math.round(a * 83));
+      }
+    }
+    const raster = doc.context.register(doc.context.flateStream(pixels, { Type: 'XObject', Subtype: 'Image', Width: width, Height: height, ColorSpace: 'DeviceGray', BitsPerComponent: 8 }));
+    scan.drawText('Index', { x: 20, y: 18, size: 10 });
+    scan.node.setXObject(PDFName.of('Scan'), raster);
+    doc.context.lookup(scan.node.Contents()).insert(0, doc.context.register(doc.context.stream('q 600 0 0 420 0 0 cm /Scan Do Q')));
+    rectangles(doc.addPage([width, height]), 350, 225, 1.35, true);
+    return Buffer.from(await doc.save({ useObjectStreams: false }));
+  })();
+  await page.getByTestId('file-input').setInputFiles([{ name: 'moved-logos.pdf', mimeType: 'application/pdf', buffer: movedLogoPdf }]);
+  const movedLogoRow = page.locator('.filelist li', { hasText: 'moved-logos.pdf' });
+  await movedLogoRow.locator('.file-btn').click();
+  await page.getByTestId('draw-toggle').waitFor();
+  const samplePage = page.locator('.pdf-page[data-page="1"]');
+  await samplePage.locator('canvas').waitFor();
+  await page.getByTestId('draw-toggle').click();
+  const sampleLayer = samplePage.getByTestId('draw-layer');
+  await sampleLayer.scrollIntoViewIfNeeded();
+  const sampleRect = await sampleLayer.boundingBox();
+  await page.mouse.move(sampleRect.x + sampleRect.width * 0.088, sampleRect.y + sampleRect.height * 0.10);
+  await page.mouse.down();
+  await page.mouse.move(sampleRect.x + sampleRect.width * 0.305, sampleRect.y + sampleRect.height * 0.275, { steps: 4 });
+  await page.mouse.up();
+  await page.getByTestId('pending-add').click();
+  const movedSearch = page.getByTestId('logo-search');
+  await movedSearch.waitFor();
+  await page.waitForFunction(() => {
+    const status = document.querySelector('[data-testid="logo-search"] [role="status"]');
+    return status && /找到|沒有可加入|搜尋失敗/.test(status.textContent);
+  });
+  const visualHits = await page.getByTestId('logo-match').evaluateAll((items) => items.map((item) => ({
+    page: item.closest('[data-page]').dataset.page,
+    x: parseFloat(item.style.left) + parseFloat(item.style.width) / 2,
+    y: parseFloat(item.style.top) + parseFloat(item.style.height) / 2,
+  })));
+  const movedPages = visualHits.map((hit) => hit.page);
+  check('whole-page matching finds two moved vector marks and one scanned mark while rejecting a mirrored decoy',
+    movedPages.join(',') === '2,2,3', movedPages.join(','));
+  check('the suggestions surround the shifted artwork on the preview',
+    [['2', 72, 64], ['2', 15, 43], ['3', 38, 77]].every(([p, x, y]) =>
+      visualHits.some((hit) => hit.page === p && Math.abs(hit.x - x) < 3 && Math.abs(hit.y - y) < 3)),
+    JSON.stringify(visualHits));
+  check('moved visual matches require explicit acceptance', await page.getByTestId('region-row').count() === 1);
+  if (await movedSearch.getByRole('button', { name: '一起加入' }).isVisible()) {
+    await movedSearch.getByRole('button', { name: '一起加入' }).click();
+    await page.getByTestId('rescanning').waitFor({ state: 'hidden' });
+    check('accepted visual matches become three additional regions', await page.getByTestId('region-row').count() === 4);
+  }
+  await movedLogoRow.locator('.file-x').click();
+
   // ---- scanned PDFs: B/W (CCITT G4) previews; the label is erased from the PIXELS; a box erases a body line ----
   /** fraction of dark pixels in a normalised rect of page 1's canvas */
   const darkness = (r) =>
