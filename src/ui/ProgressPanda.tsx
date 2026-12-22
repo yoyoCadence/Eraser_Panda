@@ -1,4 +1,6 @@
 import mark from './assets/panda-mark.png';
+import head from './assets/panda-erase-head.webp';
+import eraser from './assets/panda-erase-hands.webp';
 import frames from './assets/panda-motion.webp';
 import type { CLEAN_STEPS } from './engine';
 import './progress-panda.css';
@@ -13,6 +15,12 @@ export function ProgressPanda({ phase }: { phase: Phase }) {
           <>
             <img class="panda-waiting" src={mark} alt="" />
             <span class="panda-pause" />
+          </>
+        ) : phase === 'remove' ? (
+          <>
+            <span class="panda-scuff" />
+            <img class="panda-scrub-head" src={head} alt="" />
+            <img class="panda-scrub-eraser" src={eraser} alt="" />
           </>
         ) : (
           <div class="panda-window">

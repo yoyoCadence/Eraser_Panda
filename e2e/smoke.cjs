@@ -356,26 +356,41 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
       delete window.releaseTestDigest;
     };
     const scenes = {};
+    let eraseArtwork;
     const observer = new MutationObserver(() => {
       const panda = document.querySelector('[data-testid="progress-panda"]');
       if (panda && !(panda.dataset.phase in scenes)) {
-        const figure = panda.querySelector('.panda-figure');
+        const figure = panda.querySelector('.panda-figure, .panda-scrub-eraser');
         const step = document.querySelector('.busy-steps [aria-current="step"]');
         if (!figure) return;
         const style = getComputedStyle(figure);
-        scenes[panda.dataset.phase] = {
+        const scene = {
           motion: style.animationName,
-          row: style.getPropertyValue('--panda-row').trim(),
+          row: Number.parseFloat(style.getPropertyValue('--panda-row')),
           duration: style.animationDuration,
           step: step?.textContent,
         };
+        scenes[panda.dataset.phase] = scene;
+        if (panda.dataset.phase === 'remove') {
+          const keyframes = figure.getAnimations()[0]?.effect.getKeyframes() ?? [];
+          const positions = keyframes.map(({ transform }) => new DOMMatrixReadOnly(transform));
+          const scuff = panda.querySelector('.panda-scuff');
+          const pivotY = Number.parseFloat(style.transformOrigin.split(' ')[1]);
+          scene.onGround = Math.abs(figure.offsetTop + pivotY - scuff.offsetTop - scuff.offsetHeight / 2) < 1;
+          scene.wipes = positions.length === 3 && positions.every(({ m42 }) => m42 === 0) &&
+            positions[0].m41 === positions[2].m41 && positions[1].m41 > positions[0].m41;
+          const layers = Array.from(panda.querySelectorAll('img'));
+          eraseArtwork = Promise.all(layers.map((img) =>
+            img.decode().then(() => img.src.startsWith('data:image/webp;') && img.naturalWidth > 0),
+          )).then((decoded) => decoded.length === 2 && decoded.every(Boolean), () => false);
+        }
       }
     });
     observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-phase'] });
-    window.readTestPandaScenes = () => {
+    window.readTestPandaScenes = async () => {
       observer.disconnect();
       delete window.readTestPandaScenes;
-      return scenes;
+      return { scenes, eraseArtwork: await eraseArtwork };
     };
   });
   let cancelledDownload = false;
@@ -384,18 +399,19 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
   await page.getByTestId('clean-one').click();
   await page.waitForFunction(() => /^\d\d:\d\d:(?!00)\d\d$/.test(document.querySelector('[data-testid=export-elapsed]')?.textContent ?? ''));
   const panda = page.getByTestId('progress-panda');
-  const scenes = await page.evaluate(() => window.readTestPandaScenes());
+  const { scenes, eraseArtwork } = await page.evaluate(() => window.readTestPandaScenes());
   const expectedScenes = {
-    remove: ['0%', '0.76s', '移除選取的項目'],
-    rescan: ['-25%', '2s', '重新掃描輸出檔'],
-    bytes: ['-50%', '1.4s', '檢查原始位元組'],
-    report: ['-75%', '2.4s', '產生處理報告'],
+    remove: ['panda-wipe', 0, '0.94s', '移除選取的項目'],
+    rescan: ['panda-frames', 0, '2s', '重新掃描輸出檔'],
+    bytes: ['panda-frames', -100 / 3, '1.4s', '檢查原始位元組'],
+    report: ['panda-frames', -200 / 3, '2.4s', '產生處理報告'],
   };
-  check('panda changes frames and timing with each actual export step', Object.entries(expectedScenes).every(([phase, [row, duration, step]]) =>
-    scenes[phase]?.motion === 'panda-frames' && scenes[phase]?.row === row && scenes[phase]?.duration === duration &&
+  check('panda changes its motion and timing with each actual export step', Object.entries(expectedScenes).every(([phase, [motion, row, duration, step]]) =>
+    scenes[phase]?.motion === motion && Math.abs(scenes[phase].row - row) < 0.001 && scenes[phase]?.duration === duration &&
     scenes[phase]?.step.includes(step)), JSON.stringify(scenes));
+  check('the tilted eraser moves back and forth with its corner on the ground', eraseArtwork && scenes.remove?.wipes && scenes.remove?.onGround, scenes.remove);
   check('the animation sprite is embedded and fully decoded', await panda.locator('.panda-figure').evaluate((el) =>
-    el.src.startsWith('data:image/webp;') && el.naturalWidth === 768 && el.naturalHeight === 1024));
+    el.src.startsWith('data:image/webp;') && el.naturalWidth === 768 && el.naturalHeight === 768));
   await page.emulateMedia({ reducedMotion: 'reduce' });
   check('panda respects reduced motion', await panda.evaluate((el) => el.getAnimations({ subtree: true }).length === 0));
   await page.emulateMedia({ reducedMotion: 'no-preference' });
