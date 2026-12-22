@@ -146,9 +146,13 @@ export interface Placement {
  * interpreted coordinates to every real occurrence, so highlights and region hit tests are right on every page.
  */
 export function placementsOf(res: InterpretResult, src: Source, memo = new Map<string, Placement[]>(), depth = 0): Placement[] {
-  if (src.kind === 'page') return [{ page: src.page, t: IDENTITY }];
   const cached = memo.get(src.key);
   if (cached) return cached;
+  if (src.kind === 'page') {
+    const placement = [{ page: src.page, t: IDENTITY }];
+    memo.set(src.key, placement);
+    return placement;
+  }
   memo.set(src.key, []); // cycle guard
   const base = res.formBase.get(src.key);
   const inv = base ? invert(base) : null;

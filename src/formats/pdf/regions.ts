@@ -1,13 +1,12 @@
 import { PDFName, PDFNumber, type PDFArray, type PDFDict, type PDFDocument, type PDFObject } from 'pdf-lib';
 import type { Candidate } from '../../core/candidates';
-import type { Region, RegionStats } from '../../core/types';
-import { apply, placementsOf, type ImagePlacement, type Placement, type TextRun } from './content/interpret';
-import type { PixelJob, Poly } from './pixels';
-import { touchesPixels } from './pixels';
+import type { Finding, Region, RegionStats, ScanContext } from '../../core/types';
+import { apply, interpretPage, newResult, placementsOf, type ImagePlacement, type InterpretResult, type Placement, type TextRun } from './content/interpret';
+import { erasable, touchesPixels, type PixelJob, type Poly } from './pixels';
 import { addRemoval, scopedFor, type PdfTextScan } from './content/textScan';
 import { forkable } from './content/fork';
 import type { Source } from './content/interpret';
-import { denormRect, lookupArray, lookupDict, nameOf } from './pdfdoc';
+import { denormRect, loadPdf, lookupArray, lookupDict, nameOf } from './pdfdoc';
 import { removeAnnot } from './structure';
 
 /**
@@ -64,8 +63,13 @@ interface Spread {
   mixed: boolean;
 }
 
+const allInside: Spread = { verdict: 'all', pages: [], mixed: false };
+const noneInside: Spread = { verdict: 'none', pages: [], mixed: false };
+
 /** Is the object inside the region at its placements — all of them, and page by page? */
 function spread(placements: readonly Placement[], test: (pl: Placement & { t: NonNullable<Placement['t']> }) => boolean): Spread {
+  const first = placements[0];
+  if (placements.length === 1) return first?.t && test({ page: first.page, t: first.t }) ? allInside : noneInside;
   return spreadOf(placements, placements.map((pl) => !!pl.t && test(pl as Placement & { t: NonNullable<Placement['t']> })));
 }
 
@@ -114,6 +118,8 @@ export interface RegionOptions {
   /** verification scans only: is there still something visible inside the polygons? (decodes the image) */
   ink?: (p: ImagePlacement, polys: Poly[]) => Promise<boolean>;
   checkpoint?: () => void | Promise<void>;
+  /** The mutable plan belongs to a fresh export document. Omit it for previews and verification. */
+  edit?: PdfTextScan;
 }
 
 const boxPoly = (b: Box): Poly => [
@@ -124,12 +130,12 @@ const boxPoly = (b: Box): Poly => [
 ];
 const area = (b: Box) => Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
 
-export async function scanRegions(doc: PDFDocument, scan: PdfTextScan, regions: readonly Region[], opts: RegionOptions = {}): Promise<{ candidates: Candidate[]; stats: Record<string, RegionStats> }> {
+export async function scanRegions(doc: PDFDocument, res: InterpretResult, regions: readonly Region[], opts: RegionOptions = {}): Promise<{ candidates: Candidate[]; stats: Record<string, RegionStats> }> {
   const candidates: Candidate[] = [];
   const stats: Record<string, RegionStats> = {};
   const pageCount = doc.getPageCount();
   const memo = new Map<string, Placement[]>();
-  const res = scan.result;
+  const { edit } = opts;
   const forkOk = new Map<string, boolean>();
   const canFork = (src: Source) => {
     let ok = forkOk.get(src.key);
@@ -143,10 +149,10 @@ export async function scanRegions(doc: PDFDocument, scan: PdfTextScan, regions: 
     const boxes = new Map<number, Box>();
     for (let p = from; p <= to; p++) boxes.set(p, denormRect(doc, p - 1, region.rect));
     const st: RegionStats = { text: 0, images: 0, paths: 0, annots: 0, partial: 0, shared: 0, erased: 0, pages: boxes.size, sample: '' };
-    const jobs: PixelJob[] = [];
+    const jobs: PixelJob[] | undefined = edit ? [] : undefined;
     const shared = new Set<string>();
-    const glyphs: Array<{ run: TextRun; glyph: number; page?: number }> = [];
-    const deletes: Array<{ key: string; instr: number; page?: number }> = [];
+    const glyphs: Array<{ run: TextRun; glyph: number; page?: number }> | undefined = edit ? [] : undefined;
+    const deletes: Array<{ key: string; instr: number; page?: number }> | undefined = edit ? [] : undefined;
     /** inside on some pages of a shared form: removed from those pages' copy; else kept and counted as shared */
     const scoped = (src: Source, sp: Spread, add: (page: number) => void): boolean => {
       const ok = sp.pages.length > 0 && canFork(src);
@@ -154,7 +160,7 @@ export async function scanRegions(doc: PDFDocument, scan: PdfTextScan, regions: 
       if (sp.mixed || !ok) shared.add(src.key);
       return ok;
     };
-    const annots: Array<{ list: PDFArray; ref: PDFObject; dict: PDFDict }> = [];
+    const annots: Array<{ list: PDFArray; ref: PDFObject; dict: PDFDict }> | undefined = edit ? [] : undefined;
     const sampleText = new Map<TextRun, string>();
 
     if (boxes.size) {
@@ -171,8 +177,8 @@ export async function scanRegions(doc: PDFDocument, scan: PdfTextScan, regions: 
             const b = boxes.get(pl.page);
             return !!b && contains(b, apply(pl.t, cx, cy));
           });
-          if (sp.verdict === 'all' || (sp.verdict === 'some' && scoped(run.src, sp, (page) => glyphs.push({ run, glyph: gi, page })))) {
-            if (sp.verdict === 'all') glyphs.push({ run, glyph: gi });
+          if (sp.verdict === 'all' || (sp.verdict === 'some' && scoped(run.src, sp, (page) => glyphs?.push({ run, glyph: gi, page })))) {
+            if (sp.verdict === 'all') glyphs?.push({ run, glyph: gi });
             st.text++;
             if (sampleText.size < 40) sampleText.set(run, (sampleText.get(run) ?? '') + run.glyphs[gi]!.text);
           }
@@ -193,11 +199,11 @@ export async function scanRegions(doc: PDFDocument, scan: PdfTextScan, regions: 
           return { share, whole: share >= 0.98 || (share >= IMAGE_SHARE && area(ib) <= area(b) * 1.5), b };
         });
         if (at.every((a) => a.whole)) {
-          deletes.push({ key: im.src.key, instr: im.instr });
+          deletes?.push({ key: im.src.key, instr: im.instr });
           st.images++;
         } else if (at.some((a) => a.whole)) {
           const sp = spreadOf(pls, at.map((a) => a.whole));
-          if (scoped(im.src, sp, (page) => deletes.push({ key: im.src.key, instr: im.instr, page }))) st.images++;
+          if (scoped(im.src, sp, (page) => deletes?.push({ key: im.src.key, instr: im.instr, page }))) st.images++;
         }
         else if (at.some((a) => a.share > 0.0005)) {
           const b = at[0]!.b;
@@ -205,11 +211,11 @@ export async function scanRegions(doc: PDFDocument, scan: PdfTextScan, regions: 
           if (pls.length === 1 && b && opts.erasable?.(im)) {
             // a box on a scanned page: erase just those pixels (in a verification scan, only if something is left)
             if (touchesPixels(doc, im, polys) && (!opts.ink || (await opts.ink(im, polys)))) {
-              jobs.push({ p: im, polys });
+              jobs?.push({ p: im, polys });
               st.erased++;
             }
           } else if (at.every((a) => a.share >= IMAGE_SHARE)) {
-            deletes.push({ key: im.src.key, instr: im.instr });
+            deletes?.push({ key: im.src.key, instr: im.instr });
             st.images++;
           } else if (at.some((a) => a.share > 0.02)) st.partial++;
         }
@@ -219,6 +225,14 @@ export async function scanRegions(doc: PDFDocument, scan: PdfTextScan, regions: 
         const pause = opts.checkpoint?.();
         if (pause) await pause;
         if (path.clip) continue;
+        if (path.src.kind === 'page') {
+          const box = boxes.get(path.src.page);
+          if (box && shareInside(path.bbox, box) >= PATH_SHARE) {
+            for (const instr of path.instrs) deletes?.push({ key: path.src.key, instr });
+            st.paths++;
+          }
+          continue;
+        }
         const pls = placementsOf(res, path.src, memo);
         if (!pls.some((pl) => boxes.has(pl.page))) continue;
         const corners: Array<[number, number]> = [
@@ -232,9 +246,9 @@ export async function scanRegions(doc: PDFDocument, scan: PdfTextScan, regions: 
           return !!b && shareInside(bboxOf(corners.map(([x, y]) => apply(pl.t, x, y))), b) >= PATH_SHARE;
         });
         if (sp.verdict === 'all') {
-          for (const instr of path.instrs) deletes.push({ key: path.src.key, instr });
+          for (const instr of path.instrs) deletes?.push({ key: path.src.key, instr });
           st.paths++;
-        } else if (sp.verdict === 'some' && scoped(path.src, sp, (page) => path.instrs.forEach((instr) => deletes.push({ key: path.src.key, instr, page })))) st.paths++;
+        } else if (sp.verdict === 'some' && scoped(path.src, sp, (page) => path.instrs.forEach((instr) => deletes?.push({ key: path.src.key, instr, page })))) st.paths++;
       }
       // annotations (page-level objects: no sharing)
       for (const [p, b] of boxes) {
@@ -251,7 +265,7 @@ export async function scanRegions(doc: PDFDocument, scan: PdfTextScan, regions: 
           const n = [0, 1, 2, 3].map((k) => (rect.lookup(k) as PDFNumber | undefined)?.asNumber?.() ?? 0);
           const box: Box = [Math.min(n[0]!, n[2]!), Math.min(n[1]!, n[3]!), Math.max(n[0]!, n[2]!), Math.max(n[1]!, n[3]!)];
           if (shareInside(box, b) >= ANNOT_SHARE) {
-            annots.push({ list, ref, dict });
+            annots?.push({ list, ref, dict });
             st.annots++;
           }
         }
@@ -279,18 +293,73 @@ export async function scanRegions(doc: PDFDocument, scan: PdfTextScan, regions: 
         defaultSelected: true,
         note: [regionSummary(st), ...regionWarnings(st)].join('；'),
       },
-      remove: () => {
-        for (const g of glyphs) addRemoval(g.page ? scopedFor(scan, g.page).plan : scan.plan, g.run, g.glyph);
-        for (const d of deletes) {
-          const into = d.page ? scopedFor(scan, d.page).deletes : scan.deletes;
+      remove: edit && (() => {
+        for (const g of glyphs!) addRemoval(g.page ? scopedFor(edit, g.page).plan : edit.plan, g.run, g.glyph);
+        for (const d of deletes!) {
+          const into = d.page ? scopedFor(edit, d.page).deletes : edit.deletes;
           const set = into.get(d.key) ?? new Set<number>();
           set.add(d.instr);
           into.set(d.key, set);
         }
-        for (const a of annots) removeAnnot(doc, a.list, a.ref, a.dict);
-        scan.pixelJobs.push(...jobs);
-      },
+        for (const a of annots!) removeAnnot(doc, a.list, a.ref, a.dict);
+        for (const job of jobs!) edit.pixelJobs.push(job);
+      }),
     });
   }
   return { candidates, stats };
+}
+
+interface RegionPreview {
+  doc: Promise<PDFDocument>;
+  content: InterpretResult;
+  nextPage: number;
+  summaries: WeakMap<Region, { codec: ScanContext['pixels']; stats: RegionStats; finding?: Finding }>;
+}
+
+const previews = new WeakMap<Uint8Array, RegionPreview>();
+const emptyStream = new Uint8Array();
+
+/** Region edits only need geometry. Keep it separate from the mutable export plan. */
+export async function previewPdfRegions(bytes: Uint8Array, ctx: ScanContext): Promise<{ findings: Finding[]; regionStats: Record<string, RegionStats> }> {
+  const regions = ctx.regions ?? [];
+  if (!regions.length) return { findings: [], regionStats: {} };
+  let preview = previews.get(bytes);
+  if (!preview) {
+    preview = { doc: loadPdf(bytes), content: newResult(true), nextPage: 0, summaries: new WeakMap() };
+    previews.set(bytes, preview);
+  }
+  const { content, summaries } = preview;
+  const doc = await preview.doc;
+  while (preview.nextPage < doc.getPageCount()) {
+    const pause = ctx.checkpoint?.();
+    if (pause) await pause;
+    const page = preview.nextPage;
+    if (page >= doc.getPageCount()) break;
+    const first = content.sources.length;
+    interpretPage(doc, page, content);
+    for (let i = first; i < content.sources.length; i++) {
+      const src = content.sources[i]!;
+      src.data = emptyStream;
+      src.instrs = [];
+    }
+    preview.nextPage++;
+    await ctx.onProgress?.('分析頁面範圍', preview.nextPage, doc.getPageCount());
+  }
+  const needsScan = regions.filter((region) => !summaries.has(region) || summaries.get(region)!.codec !== ctx.pixels);
+  const { candidates, stats } = await scanRegions(doc, content, needsScan, {
+    erasable: (p) => erasable(doc, p, ctx.pixels),
+    checkpoint: ctx.checkpoint,
+  });
+  const byId = new Map(candidates.map(({ finding }) => [finding.id, finding]));
+  for (const region of needsScan) {
+    summaries.set(region, { codec: ctx.pixels, stats: stats[region.id]!, finding: byId.get(`region:${region.id}`) });
+  }
+  const findings: Finding[] = [];
+  const regionStats: Record<string, RegionStats> = {};
+  for (const region of regions) {
+    const summary = summaries.get(region)!;
+    regionStats[region.id] = summary.stats;
+    if (summary.finding) findings.push(summary.finding);
+  }
+  return { findings, regionStats };
 }

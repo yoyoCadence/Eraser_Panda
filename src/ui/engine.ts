@@ -6,6 +6,7 @@ import { sha256, TOOL, type ReportFile } from '../core/report';
 import { rawScan, type RawHit } from '../verify/raw';
 import type { FormatId, Region, ScanContext, ScanResult } from '../core/types';
 import { handlerFor } from '../formats';
+import { previewPdfRegions } from '../formats/pdf/regions';
 
 export type DocStatus = 'reading' | 'scanning' | 'ready' | 'done' | 'error';
 
@@ -144,7 +145,7 @@ export async function readAndScan(
     if (!handler) return patch(key, { status: 'error', format: det.format, bytes, error: '不支援的檔案格式。' });
     patch(key, { status: 'scanning', bytes, format: det.format });
     const ctx = docContext(context(), { name: file.name, regions: [] });
-    await scanBytes(key, bytes, det.format, { ...ctx, recognizeOcr }, patch, undefined, isCurrent, context);
+    await scanBytes(key, bytes, det.format, { ...ctx, recognizeOcr }, patch, undefined, isCurrent, { latestContext: context });
   } catch (e) {
     if (isCurrent()) patch(key, { status: 'error', error: errorMessage(e) });
   }
@@ -180,8 +181,12 @@ export async function scanBytes(
   previous?: Previous | (() => Previous | undefined),
   /** false → a newer scan of this document started meanwhile; drop this result */
   isCurrent: () => boolean = () => true,
-  /** Latest settings during an initial scan, which may be waiting for OCR. */
-  latestContext?: () => ScanContext,
+  options: {
+    /** Latest settings during an initial scan, which may be waiting for OCR. */
+    latestContext?: () => ScanContext;
+    /** Reuse the original non-region findings when only the PDF regions changed. */
+    regionBase?: ScanResult;
+  } = {},
 ): Promise<void> {
   try {
     await yieldToUi();
@@ -190,13 +195,21 @@ export async function scanBytes(
     const checkpoint = workCheckpoint(() => {
       if (!isCurrent()) throw new DOMException('Scan superseded', 'AbortError');
     });
-    let result = await scanWithName(format, bytes, { ...ctx, onProgress, checkpoint });
+    const context = { ...ctx, onProgress, checkpoint };
+    const regionBase = options.regionBase;
+    let result: ScanResult;
+    if (regionBase && format === 'pdf') {
+      const { findings, regionStats } = await previewPdfRegions(bytes, context);
+      result = { ...regionBase, findings: [...findings, ...regionBase.findings.filter((f) => f.kind !== 'region')], regionStats };
+    } else {
+      result = await scanWithName(format, bytes, context);
+    }
     let rules = ctx.rules;
-    let latest = latestContext?.();
+    let latest = options.latestContext?.();
     while (latest && latest.rules !== rules && isCurrent()) {
       rules = latest.rules;
       result = await scanWithName(format, bytes, { ...latest, fileName: ctx.fileName, regions: ctx.regions, ocr: result.ocr, onProgress, checkpoint });
-      latest = latestContext?.();
+      latest = options.latestContext?.();
     }
     if (!isCurrent()) return;
     const prev = typeof previous === 'function' ? previous() : previous;

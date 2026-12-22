@@ -22,7 +22,8 @@ interface Props {
   drawing?: boolean;
   onDrawn?: (page: number, rect: NormRect) => void;
   /** region being drawn / configured (not yet added) */
-  pending?: { rect: NormRect; from: number; to: number; regionId?: string; findingId?: string } | null;
+  pending?: { page: number; rect: NormRect; from: number; to: number; regionId?: string; findingId?: string } | null;
+  onResize?: (rect: NormRect) => void;
   logoMatches?: LogoMatch[];
 }
 
@@ -39,7 +40,7 @@ interface Spot {
 const pct = (r: NormRect) => ({ left: `${r.x * 100}%`, top: `${r.y * 100}%`, width: `${r.w * 100}%`, height: `${r.h * 100}%` });
 
 /** Scrollable stack of rendered PDF pages with highlight boxes; renders pages lazily as they scroll into view. */
-export function PdfPreview({ bytes, findings, selected, focusId, focusPage, focusTick, onPick, regions = [], regionState, drawing, onDrawn, pending, logoMatches }: Props) {
+export function PdfPreview({ bytes, findings, selected, focusId, focusPage, focusTick, onPick, regions = [], regionState, drawing, onDrawn, pending, onResize, logoMatches }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const [doc, setDoc] = useState<PdfJsDoc | null>(null);
   const [pages, setPages] = useState<PageInfo[]>([]);
@@ -95,7 +96,10 @@ export function PdfPreview({ bytes, findings, selected, focusId, focusPage, focu
     const selector = focusId ? `[data-hl="${CSS.escape(focusId)}"]` : '[data-hl]';
     const box = pageEl.querySelector<HTMLElement>(`.pending${selector}`) ?? pageEl.querySelector<HTMLElement>(selector);
     const target = (box ?? pageEl).getBoundingClientRect();
-    el.scrollTo({ top: el.scrollTop + target.top - el.getBoundingClientRect().top - (el.clientHeight - target.height) / 2, behavior: 'smooth' });
+    const viewport = el.getBoundingClientRect();
+    if (target.top < viewport.top || target.bottom > viewport.bottom) {
+      el.scrollTo({ top: el.scrollTop + target.top - viewport.top - (el.clientHeight - target.height) / 2, behavior: 'smooth' });
+    }
     if (box) {
       box.classList.remove('flash');
       void box.offsetWidth; // restart animation
@@ -133,6 +137,9 @@ export function PdfPreview({ bytes, findings, selected, focusId, focusPage, focu
         width > 0 &&
         pages.map((p, i) => {
           const n = i + 1;
+          const resizing = pending?.page === n && !drawing;
+          const showsDraft = pending && (resizing || (n >= Math.min(pending.from, pending.to) && n <= Math.max(pending.from, pending.to)));
+          const draftId = pending?.regionId ? `region:${pending.regionId}` : pending?.findingId;
           return (
             <Page key={i} doc={doc} n={n} info={p} width={width - 4}>
               {(byPage.get(n) ?? []).flatMap(({ f, rects }) =>
@@ -167,9 +174,9 @@ export function PdfPreview({ bytes, findings, selected, focusId, focusPage, focu
               {(matchesByPage.get(n) ?? []).map((r, k) => (
                 <div key={k} class="region-box logo-match" style={pct(r)} data-hl="logo-matches" data-testid="logo-match" />
               ))}
-              {pending && n >= Math.min(pending.from, pending.to) && n <= Math.max(pending.from, pending.to) && (
-                <div class="region-box pending" style={pct(pending.rect)} data-hl={pending.regionId ? `region:${pending.regionId}` : pending.findingId} data-testid="pending-region" />
-              )}
+              {showsDraft && (resizing && onResize
+                ? <ResizeBox key={draftId ?? 'new'} rect={pending.rect} id={draftId} onResize={onResize} />
+                : <div class="region-box pending" style={pct(pending.rect)} data-hl={draftId} data-testid="pending-region" />)}
               {drawing && <DrawLayer onDone={(rect) => onDrawn?.(n, rect)} />}
             </Page>
           );
@@ -179,6 +186,75 @@ export function PdfPreview({ bytes, findings, selected, focusId, focusPage, focu
 }
 
 const clamp = (v: number) => Math.min(1, Math.max(0, v));
+
+const corners = { nw: '左上', ne: '右上', sw: '左下', se: '右下' } as const;
+type Corner = keyof typeof corners;
+
+function resizeRect(rect: NormRect, corner: Corner, dx: number, dy: number, width: number, height: number): NormRect {
+  const minWidth = Math.min(rect.w, 4 / width);
+  const minHeight = Math.min(rect.h, 4 / height);
+  const right = rect.x + rect.w;
+  const bottom = rect.y + rect.h;
+  const x = corner.endsWith('w') ? Math.min(right - minWidth, clamp(rect.x + dx / width)) : rect.x;
+  const y = corner.startsWith('n') ? Math.min(bottom - minHeight, clamp(rect.y + dy / height)) : rect.y;
+  const r = corner.endsWith('e') ? Math.max(x + minWidth, clamp(right + dx / width)) : right;
+  const b = corner.startsWith('s') ? Math.max(y + minHeight, clamp(bottom + dy / height)) : bottom;
+  return { x, y, w: r - x, h: b - y };
+}
+
+function ResizeBox({ rect, id, onResize }: { rect: NormRect; id?: string; onResize: (r: NormRect) => void }) {
+  const drag = useRef<{ pointer: number; corner: Corner; x: number; y: number; width: number; height: number; start: NormRect } | null>(null);
+  const [dragRect, setDragRect] = useState<NormRect | null>(null);
+  const position = (e: PointerEvent) => {
+    const g = drag.current;
+    if (!g || g.pointer !== e.pointerId) return;
+    if (e.clientX === g.x && e.clientY === g.y) return g.start;
+    return resizeRect(g.start, g.corner, e.clientX - g.x, e.clientY - g.y, g.width, g.height);
+  };
+  const end = (e: PointerEvent, save: boolean) => {
+    if (drag.current?.pointer !== e.pointerId) return;
+    const next = save ? position(e) : undefined;
+    drag.current = null;
+    setDragRect(null);
+    if (next) onResize(next);
+  };
+  return (
+    <div class="region-box pending" style={pct(dragRect ?? rect)} data-hl={id} data-testid="pending-region">
+      {(Object.keys(corners) as Corner[]).map((corner) => (
+        <button
+          type="button"
+          key={corner}
+          class={`resize-handle ${corner}`}
+          aria-label={`拖曳${corners[corner]}角調整範圍`}
+          data-resize={corner}
+          onPointerDown={(e) => {
+            if (e.button !== 0 || drag.current) return;
+            const page = e.currentTarget.closest<HTMLElement>('.pdf-page')!;
+            e.currentTarget.setPointerCapture(e.pointerId);
+            e.preventDefault();
+            drag.current = { pointer: e.pointerId, corner, x: e.clientX, y: e.clientY, width: page.clientWidth, height: page.clientHeight, start: rect };
+          }}
+          onPointerMove={(e) => {
+            const next = position(e);
+            if (next) setDragRect(next);
+          }}
+          onPointerUp={(e) => end(e, true)}
+          onPointerCancel={(e) => end(e, false)}
+          onLostPointerCapture={(e) => end(e, false)}
+          onKeyDown={(e) => {
+            const delta = e.shiftKey ? 10 : 2;
+            const directions: Record<string, [number, number]> = { ArrowLeft: [-delta, 0], ArrowRight: [delta, 0], ArrowUp: [0, -delta], ArrowDown: [0, delta] };
+            const d = directions[e.key];
+            if (!d || drag.current) return;
+            e.preventDefault();
+            const page = e.currentTarget.closest<HTMLElement>('.pdf-page')!;
+            onResize(resizeRect(rect, corner, d[0], d[1], page.clientWidth, page.clientHeight));
+          }}
+        />
+      ))}
+    </div>
+  );
+}
 
 /** Transparent layer over a page that turns a drag into a normalised rectangle. */
 function DrawLayer({ onDone }: { onDone: (rect: NormRect) => void }) {
