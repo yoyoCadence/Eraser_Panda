@@ -756,6 +756,36 @@ button.link {
   pointer-events: none;
 }
 
+.region-box .resize-handle {
+  position: absolute;
+  z-index: 1;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  pointer-events: auto;
+  touch-action: none;
+  transform: translate(-50%, -50%);
+}
+
+.region-box .resize-handle::after {
+  content: '';
+  position: absolute;
+  inset: 5px;
+  border: 2px solid #2563eb;
+  border-radius: 50%;
+  background: #fff;
+}
+
+.resize-handle.nw, .resize-handle.ne { top: -1px; }
+.resize-handle.sw, .resize-handle.se { top: calc(100% + 1px); }
+.resize-handle.nw, .resize-handle.sw { left: -1px; }
+.resize-handle.ne, .resize-handle.se { left: calc(100% + 1px); }
+.resize-handle.nw, .resize-handle.se { cursor: nwse-resize; }
+.resize-handle.ne, .resize-handle.sw { cursor: nesw-resize; }
+
 .region-box.logo-match {
   z-index: 4;
   border: 2px dotted #2563eb;

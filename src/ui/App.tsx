@@ -117,13 +117,13 @@ export function App() {
       if (!doc?.bytes || !doc.format) return;
       const next = { ...doc, regions };
       const selected = replaceFinding ? new Set([...doc.selected].filter((id) => id !== replaceFinding)) : doc.selected;
-      patch(key, { regions, selected, rescanning: true, output: undefined, status: 'ready' });
+      patch(key, { regions, selected, rescanning: true, progress: undefined, output: undefined, status: 'ready' });
       // the user may tick / untick findings while this runs: merge against the selection as it is when it finishes
       const latest = () => {
         const d = docsRef.current.find((x) => x.key === key);
         return d && { result: d.result, selected: d.selected };
       };
-      void scanBytes(key, doc.bytes, doc.format, docContext(ctxRef.current, next), patch, latest, nextGen(key));
+      void scanBytes(key, doc.bytes, doc.format, docContext(ctxRef.current, next), patch, latest, nextGen(key), { regionBase: doc.result });
     },
     [patch],
   );

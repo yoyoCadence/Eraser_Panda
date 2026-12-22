@@ -12,7 +12,7 @@ import { scanStamps } from './stamps';
 import { ocrCandidatesPages, ocrFindings, recognizeScanPages } from './ocrScan';
 import { scanAnnotations, scanAttachments, scanFormFields, scanOutlines, scanStructTree } from './structure';
 
-async function collect(bytes: Uint8Array, ctx: ScanContext, recognize?: ScanContext['recognizeOcr']) {
+async function collect(bytes: Uint8Array, ctx: ScanContext, recognize?: ScanContext['recognizeOcr'], editing = false) {
   const doc = await loadPdf(bytes);
   const compiled = compileRules(ctx.rules);
   const meta = scanPdfMetadata(doc, compiled);
@@ -35,10 +35,11 @@ async function collect(bytes: Uint8Array, ctx: ScanContext, recognize?: ScanCont
         ink: ctx.verify ? (p, polys) => inkInside(doc, p, polys, ctx.pixels) : undefined,
       })
     : [];
-  const regions = await scanRegions(doc, text, ctx.regions ?? [], {
+  const regions = await scanRegions(doc, text.result, ctx.regions ?? [], {
     erasable: canErase,
     ink: ctx.verify ? (p, polys) => inkInside(doc, p, polys, ctx.pixels) : undefined,
     checkpoint: ctx.checkpoint,
+    edit: editing ? text : undefined,
   });
   const candidates: Candidate[] = [...regions.candidates, ...text.candidates, ...ocr, ...images.candidates, ...stamps, ...unitCandidates(units, compiled), ...meta.candidates, ...scanAnnotations(doc, compiled), ...attachments.candidates];
   const warnings: string[] = [...form.warnings];
@@ -109,7 +110,7 @@ export const pdfHandler: FormatHandler = {
     return { format: 'pdf', findings: candidates.map((c) => c.finding), warnings, pageCount: doc.getPageCount(), regionStats, pdfImageRects, ocr: recognized };
   },
   async apply(bytes, ctx, removeIds) {
-    const { doc, candidates, finalize } = await collect(bytes, ctx);
+    const { doc, candidates, finalize } = await collect(bytes, ctx, undefined, true);
     applyCandidates(candidates.filter((c) => c.finding.removable && removeIds.has(c.finding.id)));
     for (const f of finalize) {
       await ctx.checkpoint?.();

@@ -47,10 +47,9 @@ interface Pending {
   to: number;
   regionId?: string;
   findingId?: string;
-  redrawn?: boolean;
 }
 
-type LogoSearch = { status: 'searching' } | { status: 'done'; matches: LogoMatch[]; skipped: number } | { status: 'error' };
+type LogoSearch = { status: 'queued'; sample: LogoMatch } | { status: 'searching'; done: number; total: number } | { status: 'done'; matches: LogoMatch[]; skipped: number } | { status: 'error' };
 
 const pageRange = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
 const sortedPages = (pages: number[]) => [...new Set(pages)].sort((a, b) => a - b);
@@ -92,6 +91,7 @@ export function FindingsPanel({ doc, onSelect, onRegions, exporting, onClean, on
   const [pending, setPending] = useState<Pending | null>(null);
   const [logoSearch, setLogoSearch] = useState<LogoSearch | null>(null);
   const searchController = useRef<AbortController | null>(null);
+  const logoRegion = useRef<string | undefined>(undefined);
   const groupsRef = useRef<HTMLDivElement>(null);
   const previewRef = useRef<HTMLElement>(null);
   useEffect(() => () => searchController.current?.abort(), []);
@@ -112,16 +112,18 @@ export function FindingsPanel({ doc, onSelect, onRegions, exporting, onClean, on
   const clearLogoSearch = () => {
     searchController.current?.abort();
     searchController.current = null;
+    logoRegion.current = undefined;
     setLogoSearch(null);
     if (focus.id === 'logo-matches') setFocus({ ...focus, id: null });
   };
-  const searchLogos = (sample: LogoMatch) => {
-    clearLogoSearch();
-    if (!doc.bytes || pageCount < 2) return;
+  useEffect(() => {
+    if (logoSearch?.status !== 'queued' || doc.rescanning || !doc.bytes) return;
     const search = new AbortController();
     searchController.current = search;
-    setLogoSearch({ status: 'searching' });
-    void findSimilarLogos(doc.bytes, sample, doc.result?.pdfImageRects, search.signal).then(
+    setLogoSearch({ status: 'searching', done: 0, total: pageCount - 1 });
+    void findSimilarLogos(doc.bytes, logoSearch.sample, doc.result?.pdfImageRects, search.signal, doc.regions, (done, total) => {
+      if (!search.signal.aborted) setLogoSearch({ status: 'searching', done, total });
+    }).then(
       (result) => {
         if (!search.signal.aborted) setLogoSearch({ ...result, status: 'done' });
       },
@@ -129,8 +131,8 @@ export function FindingsPanel({ doc, onSelect, onRegions, exporting, onClean, on
         if (!search.signal.aborted) setLogoSearch({ status: 'error' });
       },
     );
-  };
-  const regionIds = new Set(findings.filter((f) => f.kind === 'region').map((f) => f.id));
+  }, [logoSearch, doc.bytes, doc.rescanning, doc.regions, doc.result?.pdfImageRects, pageCount]);
+  const regionIds = useMemo(() => new Set(findings.filter((f) => f.kind === 'region').map((f) => f.id)), [findings]);
   const regionState = (r: Region): RegionState => (!regionIds.has(`region:${r.id}`) ? 'empty' : sel.has(`region:${r.id}`) ? 'on' : 'off');
   const clampPage = (n: number) => Math.min(pageCount, Math.max(1, Math.round(n) || 1));
   const savePending = () => {
@@ -138,12 +140,24 @@ export function FindingsPanel({ doc, onSelect, onRegions, exporting, onClean, on
     const from = clampPage(Math.min(pending.from, pending.to));
     const to = clampPage(Math.max(pending.from, pending.to));
     const { rect, regionId, findingId } = pending;
-    const regions = regionId
-      ? doc.regions.map((r) => r.id === regionId ? { ...r, rect, from, to } : r)
-      : [...doc.regions, newRegion(rect, from, to)];
-    onRegions(regions, findingId);
+    const existing = doc.regions.find((r) => r.id === regionId);
+    if (existing) {
+      const before = existing.rect;
+      const resized = before.x !== rect.x || before.y !== rect.y || before.w !== rect.w || before.h !== rect.h;
+      if (resized || existing.from !== from || existing.to !== to) {
+        if (logoRegion.current === regionId) clearLogoSearch();
+        onRegions(doc.regions.map((r) => r === existing ? { ...r, rect, from, to } : r));
+      }
+    } else if (!regionId) {
+      const region = newRegion(rect, from, to);
+      onRegions([...doc.regions, region], findingId);
+      clearLogoSearch();
+      if (pageCount > 1) {
+        logoRegion.current = region.id;
+        setLogoSearch({ status: 'queued', sample: { page: pending.page, rect } });
+      }
+    }
     cancelEdit();
-    if (!regionId || pending.redrawn) searchLogos({ page: pending.page, rect });
   };
   const updateRegion = (id: string, p: Partial<Region>) =>
     onRegions(
@@ -310,6 +324,7 @@ export function FindingsPanel({ doc, onSelect, onRegions, exporting, onClean, on
                       onEdit={() => { editRegion(r); revealPreview(); }}
                       onDelete={() => {
                         if (pending?.regionId === r.id) cancelEdit();
+                        if (logoRegion.current === r.id) clearLogoSearch();
                         onRegions(doc.regions.filter((x) => x.id !== r.id));
                       }}
                     />
@@ -367,7 +382,7 @@ export function FindingsPanel({ doc, onSelect, onRegions, exporting, onClean, on
                   預覽
                   {doc.rescanning && (
                     <span class="updating" data-testid="rescanning">
-                      <span class="btn-spinner dark" aria-hidden="true" /> 更新框選區域…
+                      <span class="btn-spinner dark" aria-hidden="true" /> {doc.progress ?? '更新框選區域…'}
                     </span>
                   )}
                 </span>
@@ -426,6 +441,7 @@ export function FindingsPanel({ doc, onSelect, onRegions, exporting, onClean, on
                     </div>
                   )}
                   {pending.regionId && <b class="region-edit-heading">編輯框選區域</b>}
+                  <span class="region-edit-heading small muted">拖曳預覽框角可調整大小。</span>
                   <span>
                     套用到 第{' '}
                     <input type="number" min={1} max={pageCount} value={pending.from} onInput={(e) => setPending({ ...pending, from: Number(e.currentTarget.value) })} aria-label="起始頁" data-testid="pending-from" /> 頁 到 第{' '}
@@ -444,13 +460,10 @@ export function FindingsPanel({ doc, onSelect, onRegions, exporting, onClean, on
                     </button>
                   </span>
                   <span class="pending-actions">
-                    {(pending.regionId || pending.findingId) && (
-                      <button type="button" disabled={drawing} onClick={() => setDrawing(true)} data-testid="region-redraw">重框範圍</button>
-                    )}
                     <button type="button" onClick={cancelEdit}>
                       取消
                     </button>
-                    <button type="submit" class="primary" disabled={drawing || !!doc.rescanning} data-testid="pending-add">
+                    <button type="submit" class="primary" disabled={drawing} data-testid="pending-add">
                       {pending.regionId || pending.findingId ? '儲存區域' : '加入區域'}
                     </button>
                   </span>
@@ -459,8 +472,10 @@ export function FindingsPanel({ doc, onSelect, onRegions, exporting, onClean, on
               {showRegions && logoSearch && (
                 <div class="logo-search" data-testid="logo-search">
                   <span role="status">
-                    {logoSearch.status === 'searching'
-                      ? '正在其他頁面尋找相似 Logo…'
+                    {logoSearch.status === 'queued'
+                      ? '區域更新後將搜尋相似 Logo…'
+                      : logoSearch.status === 'searching'
+                      ? `正在尋找相似 Logo（${logoSearch.done} / ${logoSearch.total} 頁）…`
                       : logoSearch.status === 'error'
                         ? '相似 Logo 搜尋失敗。'
                         : logoMatches.length
@@ -471,10 +486,10 @@ export function FindingsPanel({ doc, onSelect, onRegions, exporting, onClean, on
                   {logoMatches.length > 0 && (
                     <>
                       <button type="button" onClick={() => locate('logo-matches', logoPages[0])}>查看候選區域</button>
-                      <button type="button" class="primary" disabled={!!doc.rescanning || exporting} onClick={acceptLogos}>一起加入</button>
+                      <button type="button" class="primary" disabled={exporting} onClick={acceptLogos}>一起加入</button>
                     </>
                   )}
-                  <button type="button" onClick={clearLogoSearch}>{logoSearch.status === 'searching' ? '停止搜尋' : logoMatches.length ? '略過' : '關閉'}</button>
+                  <button type="button" onClick={clearLogoSearch}>{logoSearch.status === 'searching' || logoSearch.status === 'queued' ? '停止搜尋' : logoMatches.length ? '略過' : '關閉'}</button>
                 </div>
               )}
               {isPdf ? (
@@ -491,14 +506,11 @@ export function FindingsPanel({ doc, onSelect, onRegions, exporting, onClean, on
                 regionState={regionState}
                 drawing={drawing && showRegions}
                 pending={showRegions ? pending : null}
+                onResize={(rect) => setPending((p) => p && { ...p, rect })}
                 logoMatches={showRegions ? logoMatches : undefined}
                 onDrawn={(page, rect) => {
                   setDrawing(false);
-                  setPending((p) => {
-                    if (!p) return { page, rect, from: page, to: page };
-                    const range = p.from === p.page && p.to === p.page ? { from: page, to: page } : {};
-                    return { ...p, ...range, page, rect, redrawn: true };
-                  });
+                  setPending({ page, rect, from: page, to: page });
                 }}
               />
               ) : (

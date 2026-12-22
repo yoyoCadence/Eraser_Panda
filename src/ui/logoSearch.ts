@@ -1,4 +1,4 @@
-import type { NormRect } from '../core/types';
+import type { NormRect, Region } from '../core/types';
 import { openForPreview, renderPage } from '../formats/pdf/render';
 
 export interface LogoMatch {
@@ -65,6 +65,8 @@ export async function findSimilarLogos(
   sample: LogoMatch,
   imageRects: Record<number, NormRect[]> | undefined,
   signal: AbortSignal,
+  regions: readonly Region[],
+  onProgress: (done: number, total: number) => void,
 ): Promise<{ matches: LogoMatch[]; skipped: number }> {
   const opened = await openForPreview(bytes);
   const { doc } = opened;
@@ -88,9 +90,28 @@ export async function findSimilarLogos(
     sampleCanvas.width = 0;
     if (!template) return { matches, skipped };
     const { rect } = sample;
+    const nearby: NormRect[] = [];
+    for (const dx of [0, -1, 1, -2, 2]) {
+      for (const dy of [0, -1, 1, -2, 2]) {
+        const crop = { ...rect, x: rect.x + dx * Math.min(rect.w * 0.08, 0.015), y: rect.y + dy * Math.min(rect.h * 0.08, 0.015) };
+        if (fits(crop)) nearby.push(crop);
+      }
+    }
+    let done = 0;
+    let reportedAt = -Infinity;
     for (let page = 1; page <= doc.numPages; page++) {
       signal.throwIfAborted();
       if (page === sample.page) continue;
+      const now = performance.now();
+      if (now - reportedAt >= 150) {
+        onProgress(done, doc.numPages - 1);
+        reportedAt = now;
+      }
+      done++;
+      const shifted = source ? (imageRects?.[page] ?? []).map((image) => aroundImage(rect, source, image)).filter(fits) : [];
+      const covered = regions.filter((r) => r.from <= page && page <= r.to);
+      // Every possible hit would be discarded by the preview, so this page needs no rendering.
+      if ([...nearby, ...shifted].every((crop) => covered.some((r) => coverage(crop, r.rect) >= 0.9))) continue;
       let canvas: HTMLCanvasElement;
       try {
         canvas = await render(page);
@@ -101,22 +122,14 @@ export async function findSimilarLogos(
       }
       // Nearby crops cover slightly shifted artwork printed directly into a scan or drawn as vectors.
       let best = { score: MAX_DIFFERENCE, rect };
-      for (const dx of [0, -1, 1, -2, 2]) {
-        for (const dy of [0, -1, 1, -2, 2]) {
-          const crop = { ...rect, x: rect.x + dx * Math.min(rect.w * 0.08, 0.015), y: rect.y + dy * Math.min(rect.h * 0.08, 0.015) };
-          if (!fits(crop)) continue;
-          const score = difference(template, sampleCrop(ctx, canvas, crop));
-          if (score < best.score) best = { score, rect: crop };
-        }
+      for (const crop of nearby) {
+        const score = difference(template, sampleCrop(ctx, canvas, crop));
+        if (score < best.score) best = { score, rect: crop };
       }
       const hits = best.score < MAX_DIFFERENCE ? [best] : [];
-      if (source) {
-        for (const image of imageRects?.[page] ?? []) {
-          const crop = aroundImage(rect, source, image);
-          if (!fits(crop)) continue;
-          const score = difference(template, sampleCrop(ctx, canvas, crop));
-          if (score < MAX_DIFFERENCE) hits.push({ score, rect: crop });
-        }
+      for (const crop of shifted) {
+        const score = difference(template, sampleCrop(ctx, canvas, crop));
+        if (score < MAX_DIFFERENCE) hits.push({ score, rect: crop });
       }
       const pageMatches: LogoMatch[] = [];
       for (const hit of hits.sort((a, b) => a.score - b.score)) {

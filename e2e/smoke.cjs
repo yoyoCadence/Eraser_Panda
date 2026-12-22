@@ -262,6 +262,7 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
         p === 4 ? 'q 90 0 0 40 350 430 cm /Logo Do Q' : 'q 90 0 0 40 30 530 cm /Logo Do Q',
         'q 0.1 0.3 0.7 rg 700 540 110 30 re f Q',
         'q BT /F1 9 Tf 1 1 1 rg 740 550 Td (ACME) Tj ET Q',
+        'BT /F1 6 Tf 740 526 Td (RESIZE) Tj ET',
         `BT /F1 12 Tf 60 300 Td (Body line ${p}) Tj ET`,
       ].join('\n');
       page.node.set(PDFName.of('Contents'), c.register(c.stream(content)));
@@ -286,6 +287,17 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
 
   await page.locator('.pdf-page[data-page="3"] .hl').click();
   const pending = page.getByTestId('pending-bar');
+  const dragCorner = async (pdfPage, corner, dx, dy) => {
+    const grip = pdfPage.locator(`[data-resize="${corner}"]`);
+    await grip.scrollIntoViewIfNeeded();
+    const b = await grip.boundingBox();
+    const x = b.x + b.width / 2;
+    const y = b.y + b.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y + dy, { steps: 5 });
+    await page.mouse.up();
+  };
   check('a clicked automatic box opens its editor on the clicked page', (await pending.innerText()).includes('編輯自動標註') && await page.getByTestId('pending-from').inputValue() === '3');
   await page.keyboard.press('Escape');
 
@@ -313,12 +325,24 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
   await suggestion.getByRole('button', { name: '一起加入' }).waitFor();
   check('drawing suggests matching vector artwork on other pages before marking it', await page.getByTestId('logo-match').count() === 1 && await page.getByTestId('region-row').count() === 1);
   await suggestion.getByRole('button', { name: '略過' }).click();
-  await page.locator('.pdf-page[data-page="3"] [data-region]').click();
+  const p3 = page.locator('.pdf-page[data-page="3"]');
+  const manual = p3.locator('[data-region]');
+  const regionId = await manual.getAttribute('data-region');
+  await manual.click();
   check('a manual box reopens the editor with its existing range', (await pending.innerText()).includes('編輯框選區域') && await page.getByTestId('pending-from').inputValue() === '2');
+  const pendingOn3 = p3.getByTestId('pending-region');
+  const initialHeight = await pendingOn3.evaluate((el) => Number.parseFloat(el.style.height));
+  await dragCorner(p3, 'se', 3, 8);
+  const resizedHeight = await pendingOn3.evaluate((el) => Number.parseFloat(el.style.height));
+  check('dragging the manual corner directly resizes the box on every page', resizedHeight > initialHeight &&
+    await p2.getByTestId('pending-region').evaluate((el) => Number.parseFloat(el.style.height)) === resizedHeight);
+  if (shots) await page.screenshot({ path: path.join(shots, '7-resize.png') });
   await page.getByTestId('pending-to').fill('3');
   await page.getByTestId('pending-add').click();
   await page.waitForSelector('[data-testid=rescanning]', { state: 'detached' });
   check('saving an edited range updates the existing region', await page.locator('.region-box[data-region]').count() === 2 && await page.getByTestId('region-row').count() === 1);
+  check('saving resized geometry keeps the existing region id', await manual.getAttribute('data-region') === regionId &&
+    await manual.evaluate((el) => Number.parseFloat(el.style.height)) === resizedHeight);
   await page.getByRole('button', { name: '編輯區域 1' }).click();
   await page.getByTestId('pending-to').fill('4');
   await page.getByTestId('pending-add').click();
@@ -338,6 +362,8 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
   check('progress overlay closes when done', (await page.getByTestId('busy-overlay').count()) === 0);
   check('page 1 keeps the box (outside the range)', regionOut[0].includes('700 540 110 30 re') && regionOut[0].includes('(ACME)'));
   check('pages 2–4: box and its text removed', regionOut.slice(1).every((t) => !t.includes('700 540 110 30 re') && !t.includes('ACME') && !t.includes('41434d45')));
+  check('only the resized pages lose the text newly inside the box',
+    regionOut[0].includes('(RESIZE)') && regionOut.slice(1).every((t) => !t.includes('RESIZE') && !t.includes('524553495a45')));
   check('pages 2–4: body text kept', regionOut.every((t, i) => t.includes(`(Body line ${i + 1})`)));
 
   // Hold a report digest so the export overlaps real preview edits regardless of machine speed.
@@ -451,14 +477,13 @@ const check = (name, ok, detail) => results.push({ name, ok: !!ok, detail });
 
   // Replace one automatic annotation with an editable box, then review and accept its visually similar copies.
   await page.locator('.pdf-page[data-page="2"] .hl').click();
-  await page.getByTestId('region-redraw').click();
-  await p2.scrollIntoViewIfNeeded();
   const logoBox = await p2.boundingBox();
-  await page.mouse.move(logoBox.x + logoBox.width * 0.028, logoBox.y + logoBox.height * 0.034);
-  await page.mouse.down();
-  await page.mouse.move(logoBox.x + logoBox.width * 0.151, logoBox.y + logoBox.height * 0.119, { steps: 5 });
-  await page.mouse.up();
-  check('redrawing the automatic box previews the new geometry', await p2.getByTestId('pending-region').count() === 1);
+  const autoDraft = p2.getByTestId('pending-region');
+  const logoWidth = await autoDraft.evaluate((el) => Number.parseFloat(el.style.width));
+  await dragCorner(p2, 'nw', -logoBox.width * 0.008, -logoBox.height * 0.008);
+  await dragCorner(p2, 'se', logoBox.width * 0.008, logoBox.height * 0.010);
+  check('the automatic box can be resized before saving a manual region',
+    await autoDraft.evaluate((el) => Number.parseFloat(el.style.width)) > logoWidth);
   await page.getByTestId('pending-add').click();
   await suggestion.getByRole('button', { name: '一起加入' }).waitFor();
   await page.waitForSelector('[data-testid=rescanning]', { state: 'detached' });

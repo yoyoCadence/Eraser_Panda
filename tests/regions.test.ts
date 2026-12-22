@@ -8,6 +8,7 @@ import { interpretAll } from '../src/formats/pdf/content/textScan';
 import { pdfHandler } from '../src/formats/pdf/handler';
 import { imageFingerprint } from '../src/formats/pdf/images';
 import { denormRect, normRect, streamBytes } from '../src/formats/pdf/pdfdoc';
+import { previewPdfRegions } from '../src/formats/pdf/regions';
 
 const base: ScanContext = { rules: [...DEFAULT_RULES] };
 const latin1 = (b: Uint8Array) => Array.from(b, (c) => String.fromCharCode(c)).join('');
@@ -55,6 +56,27 @@ async function makePdf(pages = 3, opts: { inherit?: boolean; headerRes?: boolean
 }
 
 const TOP_BAND = { x: 0, y: 0, w: 1, h: 0.1 }; // user space y 720..800
+
+it('reuses preview geometry across region edits and agrees with the full scan', async () => {
+  const bytes = await makePdf();
+  const original = { id: 'header', from: 2, to: 3, rect: TOP_BAND };
+  const progress: number[] = [];
+  const options: ScanContext = { ...base, onProgress: (_label, done) => { progress.push(done); } };
+  const initial = await previewPdfRegions(bytes, { ...options, regions: [original] });
+  expect(progress).toEqual([1, 2, 3]);
+  expect(initial.regionStats.header?.paths).toBe(2);
+
+  const regions = [
+    original,
+    { id: 'expanded', from: 1, to: 3, rect: { ...TOP_BAND, h: 0.14 } },
+  ];
+  const preview = await previewPdfRegions(bytes, { ...options, regions });
+  const actual = await pdfHandler.scan(bytes, { ...base, regions });
+  expect(progress).toEqual([1, 2, 3]);
+  expect(preview.regionStats.header).toBe(initial.regionStats.header);
+  expect(preview.regionStats).toEqual(actual.regionStats);
+  expect(preview.findings).toEqual(actual.findings.filter((f) => f.kind === 'region'));
+});
 
 async function textByPage(bytes: Uint8Array): Promise<Map<number, string>> {
   const doc = await PDFDocument.load(bytes);
