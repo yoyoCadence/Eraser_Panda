@@ -1,7 +1,6 @@
 .progress-panda {
   --scene-accent: #ed005c;
   --panda-row: 0%;
-  --panda-duration: 0.76s;
   grid-area: panda;
   align-self: center;
   width: 120px;
@@ -14,17 +13,16 @@
 }
 
 .progress-panda[data-phase='rescan'] {
-  --panda-row: -25%;
   --panda-duration: 2s;
 }
 
 .progress-panda[data-phase='bytes'] {
-  --panda-row: -50%;
+  --panda-row: -33.333333%;
   --panda-duration: 1.4s;
 }
 
 .progress-panda[data-phase='report'] {
-  --panda-row: -75%;
+  --panda-row: -66.666667%;
   --panda-duration: 2.4s;
 }
 
@@ -37,14 +35,58 @@
   transform-origin: top left;
 }
 
+.panda-scrub-head, .panda-scrub-eraser, .panda-scuff {
+  position: absolute;
+}
+
+.panda-scrub-head {
+  left: 9px;
+  top: 10px;
+  width: 102px;
+  animation: panda-follow 0.94s ease-in-out infinite;
+}
+
+.panda-scrub-eraser {
+  left: 33px;
+  bottom: 10px;
+  width: 48px;
+  /* Pivot at the lowest rubber corner to keep it at the same height. */
+  transform-origin: 81% 100%;
+  animation: panda-wipe 0.94s ease-in-out infinite;
+}
+
+.panda-scuff {
+  left: 64px;
+  bottom: 9px;
+  width: 20px;
+  height: 2px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--scene-accent) 41%, var(--surface));
+  animation: panda-scuff 0.94s linear infinite;
+}
+
+@keyframes panda-follow {
+  0%, 100% { transform: translate3d(-2px, 0, 0); }
+  50% { transform: translate3d(2px, 0, 0); }
+}
+
+@keyframes panda-wipe {
+  0%, 100% { transform: translate3d(-7px, 0, 0) rotate(3deg); }
+  50% { transform: translate3d(9px, 0, 0) rotate(-3deg); }
+}
+
+@keyframes panda-scuff {
+  0%, 18%, 100% { opacity: 0.65; }
+  50%, 80% { opacity: 0.16; }
+}
+
 .panda-window {
   position: absolute;
   inset: 0;
   overflow: hidden;
 }
 
-/* The sheet has three complete poses per row and one row per phase. Translate
-   the image in a clipped square so the animation can run on the compositor. */
+/* The remaining phases each have a row of three poses in the shared sheet. */
 .panda-figure {
   position: absolute;
   top: 0;
@@ -94,5 +136,5 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .panda-figure { animation: none; }
+  .panda-figure, .panda-scrub-head, .panda-scrub-eraser, .panda-scuff { animation: none; }
 }
