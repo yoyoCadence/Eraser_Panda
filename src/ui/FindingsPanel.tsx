@@ -473,11 +473,11 @@ export function FindingsPanel({ doc, onSelect, onRegions, exporting, onClean, on
                 <div class="logo-search" data-testid="logo-search">
                   <span role="status">
                     {logoSearch.status === 'queued'
-                      ? '區域更新後將搜尋相似 Logo…'
+                      ? '區域更新後將搜尋相似區域…'
                       : logoSearch.status === 'searching'
-                      ? `正在尋找相似 Logo（${logoSearch.done} / ${logoSearch.total} 頁）…`
+                      ? `正在比對整頁中的相似區域（${logoSearch.done} / ${logoSearch.total} 頁）…`
                       : logoSearch.status === 'error'
-                        ? '相似 Logo 搜尋失敗。'
+                        ? '相似區域搜尋失敗。'
                         : logoMatches.length
                           ? `在 ${logoPages.length} 頁找到 ${logoMatches.length} 個相似區域。要一起加入移除清單嗎？`
                           : '其他頁面沒有可加入的相似區域。'}

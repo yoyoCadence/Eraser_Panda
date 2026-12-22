@@ -1,5 +1,7 @@
 import type { NormRect, Region } from '../core/types';
+import { searchVisualPage, visualTemplate } from '../core/visualMatch';
 import { openForPreview, renderPage } from '../formats/pdf/render';
+import { yieldToUi } from './engine';
 
 export interface LogoMatch {
   page: number;
@@ -75,18 +77,32 @@ export async function findSimilarLogos(
   const scratch = document.createElement('canvas');
   scratch.width = scratch.height = SAMPLE_SIZE;
   const ctx = scratch.getContext('2d', { willReadFrequently: true })!;
+  let sliceStart = performance.now();
+  const checkpoint = () => {
+    signal.throwIfAborted();
+    if (performance.now() - sliceStart < 22) return;
+    return yieldToUi().then(() => {
+      sliceStart = performance.now();
+      signal.throwIfAborted();
+    });
+  };
   const render = async (page: number) => {
     const { width, height } = (await doc.getPage(page)).getViewport({ scale: 1 });
-    return (await renderPage(doc, page, (width / Math.max(width, height)) * 800, 1, signal)).canvas;
+    return (await renderPage(doc, page, (width / Math.max(width, height)) * 960, 1, signal)).canvas;
   };
   const source = imageRects?.[sample.page]
-    ?.filter((r) => area(r) >= area(sample.rect) * 0.35 && coverage(r, sample.rect) >= 0.7)
+    ?.filter((r) => area(r) >= area(sample.rect) * 0.18 && coverage(r, sample.rect) >= 0.7)
     .sort((a, b) => area(b) - area(a))[0];
 
   try {
     signal.throwIfAborted();
     const sampleCanvas = await render(sample.page);
     const template = sampleCrop(ctx, sampleCanvas, sample.rect);
+    const visual = template && visualTemplate(
+      { w: SAMPLE_SIZE, h: SAMPLE_SIZE, data: template.data },
+      sample.rect.w * sampleCanvas.width,
+      sample.rect.h * sampleCanvas.height,
+    );
     sampleCanvas.width = 0;
     if (!template) return { matches, skipped };
     const { rect } = sample;
@@ -110,8 +126,10 @@ export async function findSimilarLogos(
       done++;
       const shifted = source ? (imageRects?.[page] ?? []).map((image) => aroundImage(rect, source, image)).filter(fits) : [];
       const covered = regions.filter((r) => r.from <= page && page <= r.to);
-      // Every possible hit would be discarded by the preview, so this page needs no rendering.
-      if ([...nearby, ...shifted].every((crop) => covered.some((r) => coverage(crop, r.rect) >= 0.9))) continue;
+      const alreadyCovered = (r: NormRect) => covered.some(({ rect: current }) => coverage(r, current) >= 0.9 || sameSpot(r, current));
+      // A page-wide search can find other placements even when the original area is covered.
+      if (covered.some(({ rect: r }) => r.x <= 0.000001 && r.y <= 0.000001 && r.x + r.w >= 0.999999 && r.y + r.h >= 0.999999)) continue;
+      if (!visual && [...nearby, ...shifted].every(alreadyCovered)) continue;
       let canvas: HTMLCanvasElement;
       try {
         canvas = await render(page);
@@ -120,23 +138,35 @@ export async function findSimilarLogos(
         skipped++;
         continue;
       }
-      // Nearby crops cover slightly shifted artwork printed directly into a scan or drawn as vectors.
-      let best = { score: MAX_DIFFERENCE, rect };
-      for (const crop of nearby) {
-        const score = difference(template, sampleCrop(ctx, canvas, crop));
-        if (score < best.score) best = { score, rect: crop };
+      try {
+        // Prefer exact image placements and the original neighbourhood when both searches find the same mark.
+        let best = { score: MAX_DIFFERENCE, rect };
+        for (const crop of nearby) {
+          if (alreadyCovered(crop)) continue;
+          const score = difference(template, sampleCrop(ctx, canvas, crop));
+          if (score < best.score) best = { score, rect: crop };
+        }
+        const hits = best.score < MAX_DIFFERENCE ? [best] : [];
+        for (const crop of shifted) {
+          if (alreadyCovered(crop)) continue;
+          const score = difference(template, sampleCrop(ctx, canvas, crop));
+          if (score < MAX_DIFFERENCE) hits.push({ score, rect: crop });
+        }
+        const pageMatches: LogoMatch[] = [];
+        const add = (r: NormRect) => {
+          if (!alreadyCovered(r) && !pageMatches.some((m) => sameSpot(m.rect, r))) pageMatches.push({ page, rect: r });
+        };
+        for (const hit of hits.sort((a, b) => a.score - b.score)) add(hit.rect);
+        if (visual) {
+          const pageContext = canvas.getContext('2d')!;
+          const data = pageContext.getImageData(0, 0, canvas.width, canvas.height).data;
+          const moved = await searchVisualPage({ w: canvas.width, h: canvas.height, data }, visual, checkpoint);
+          for (const hit of moved) add(hit.rect);
+        }
+        matches.push(...pageMatches);
+      } finally {
+        canvas.width = 0;
       }
-      const hits = best.score < MAX_DIFFERENCE ? [best] : [];
-      for (const crop of shifted) {
-        const score = difference(template, sampleCrop(ctx, canvas, crop));
-        if (score < MAX_DIFFERENCE) hits.push({ score, rect: crop });
-      }
-      const pageMatches: LogoMatch[] = [];
-      for (const hit of hits.sort((a, b) => a.score - b.score)) {
-        if (!pageMatches.some((m) => sameSpot(m.rect, hit.rect))) pageMatches.push({ page, rect: hit.rect });
-      }
-      matches.push(...pageMatches);
-      canvas.width = 0;
     }
     return { matches, skipped };
   } finally {
