@@ -82,6 +82,7 @@ interface FormatHandler {
 | v1.15.3 | EMF / WMF Logo | 讀出中繼檔裡的點陣圖，產生縮圖並與 Logo 樣本比對 | ✅ |
 | v1.15.4 | OpenDocument 舊版本與印表機 | 「檔案 → 版本」存的舊版本、印表機名稱、數位簽章提示 | ✅ |
 | v1.15.5 | Office 列印設定 | `printerSettings*.bin` 裡的印表機名稱列為身分資訊並可清除 | ✅ |
+| v1.15.6 | 外部位址 | Word 附加範本路徑（常含使用者名稱）可清除；外部連結位址含字眼時提示 | ✅ |
 
 每個里程碑的細項與完成紀錄寫在下方「進度日誌」。
 
@@ -403,6 +404,11 @@ PR #19（另一個 agent）＋審查修正。
 - Windows 版 Excel / Word / PowerPoint 會把最後使用的印表機設定（DEVMODE）存成 `printerSettings*.bin`，開頭就是印表機名稱，常含伺服器、辦公室或部門名稱。現在讀出名稱列為身分資訊（預設勾選）；名稱含字眼時為高信心。Mac 版存的 plist 沒有名稱時只列出、不預設勾選。
 - 清除時刪除所有列印設定檔、關聯與 content type，並移除指向它們的 `r:id`（工作表 `<pageSetup>` 以片段編輯、不整份解析；Word 的 `<w:printerSettings>` 整個移除）。版面設定本身保留。
 - 位元組驗證也讀 `printerSettings*.bin` 的文字。
+
+### v1.15.6 範本路徑與外部連結
+
+- Word 的附加範本（`w:attachedTemplate`）以外部關聯存完整路徑，常是 `C:\Users\<使用者>\…\Normal.dotm` 或公司檔案伺服器。現在列為身分資訊（預設勾選），清除關聯與 `settings.xml` 中的元素，Word 會改用 Normal 範本。
+- 其他外部關聯（超連結、連結的活頁簿、連結的圖片）位址含字眼時只提示：改寫位址會改變文件行為，請在 Office 中處理。位元組驗證本來就會看到這些位址。
 
 ## 4. 後續可做（Backlog，依價值排序）
 1. 以使用者真實文件回饋調整預設字庫與 Logo 啟發式（誤判 / 漏判案例 → 加入 fixtures）

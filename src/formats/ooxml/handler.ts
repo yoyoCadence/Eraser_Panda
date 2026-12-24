@@ -12,6 +12,7 @@ import { collectPptx } from './pptx';
 import { applyCandidates, unitCandidates, type Candidate, type TextUnit } from './units';
 import { NS, els } from './xml';
 import { scanSheetCustomProperties } from './customPr';
+import { scanExternalTargets } from './external';
 import { scanPrinterSettings } from './printer';
 import { collectXlsx, workbookPath } from './xlsx';
 
@@ -63,6 +64,7 @@ async function collect(pkg: OoxmlPackage, format: OoxmlFormat, compiled: Compile
     ...prefixed(meta.candidates, prefix),
     ...prefixed(scanAuthors(pkg), prefix),
     ...prefixed(scanPrinterSettings(pkg, compiled), prefix),
+    ...prefixed(scanExternalTargets(pkg, compiled), prefix),
   ];
 
   // ---- embedded Office files (chart data workbooks, embedded documents) — processed recursively ----
