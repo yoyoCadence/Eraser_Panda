@@ -11,6 +11,7 @@ import { OoxmlPackage } from './package';
 import { collectPptx } from './pptx';
 import { applyCandidates, unitCandidates, type Candidate, type TextUnit } from './units';
 import { NS, els } from './xml';
+import { scanSheetCustomProperties } from './customPr';
 import { collectXlsx, workbookPath } from './xlsx';
 
 type OoxmlFormat = 'docx' | 'xlsx' | 'pptx';
@@ -42,7 +43,7 @@ async function collect(pkg: OoxmlPackage, format: OoxmlFormat, compiled: Compile
   } else if (format === 'xlsx') {
     const r = collectXlsx(pkg, compiled);
     units = r.units;
-    extra = r.candidates;
+    extra = [...r.candidates, ...scanSheetCustomProperties(pkg, compiled)];
     const wb = workbookPath(pkg);
     const wbDoc = wb ? pkg.xml(wb) : undefined;
     pageCount = wbDoc ? els(wbDoc, NS.s, 'sheet').length : undefined;
