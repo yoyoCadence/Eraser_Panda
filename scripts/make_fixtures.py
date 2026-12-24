@@ -344,6 +344,59 @@ def make_metafiles():
     shutil.rmtree(tmp)
 
 
+ODF_NS = (
+    'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
+    'xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" '
+    'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" '
+    'xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" '
+    'xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0" '
+    'xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" '
+    'xmlns:dc="http://purl.org/dc/elements/1.1/" '
+    'xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" '
+    'xmlns:xlink="http://www.w3.org/1999/xlink" '
+    'xmlns:officeooo="http://openoffice.org/2009/office" '
+    'xmlns:ooow="http://openoffice.org/2004/writer" office:version="1.3"'
+)
+
+
+def make_odf_extras():
+    """Places LibreOffice keeps text that the sample documents do not have, saved by LibreOffice itself from flat XML:
+    extras.odp: slide footer / date fields, a slide comment (officeooo:annotation), a slide name, a link address,
+    and the template path in meta.xml; extras.odt: conditional and hidden text fields that keep their texts in
+    attributes."""
+    import shutil
+    import subprocess
+    import tempfile
+
+    odp = f"""<?xml version="1.0" encoding="UTF-8"?>
+<office:document {ODF_NS} office:mimetype="application/vnd.oasis.opendocument.presentation">
+<office:meta><meta:template xlink:type="simple" xlink:actuate="onRequest" xlink:title="ACME Confidential" xlink:href="file:///C:/Users/jdoe/Templates/ACME.otp"/></office:meta>
+<office:styles/><office:master-styles><style:master-page style:name="Default"/></office:master-styles>
+<office:body><office:presentation>
+<presentation:footer-decl presentation:name="ftr1">Confidential ACME footer</presentation:footer-decl>
+<presentation:date-time-decl presentation:name="dtd1" presentation:source="fixed">Secret date text</presentation:date-time-decl>
+<draw:page draw:name="Secret Roadmap" draw:master-page-name="Default" presentation:use-footer-name="ftr1" presentation:use-date-time-name="dtd1">
+<draw:frame svg:x="1cm" svg:y="1cm" svg:width="10cm" svg:height="2cm"><draw:text-box><text:p>Plan <text:a xlink:type="simple" xlink:href="https://intranet.acme/secret-project">here</text:a></text:p></draw:text-box></draw:frame>
+<officeooo:annotation svg:x="1cm" svg:y="1cm"><dc:creator>Jane Doe</dc:creator><dc:date>2026-01-01T00:00:00</dc:date><text:p>Looks fine</text:p></officeooo:annotation>
+</draw:page>
+</office:presentation></office:body></office:document>
+"""
+    odt = f"""<?xml version="1.0" encoding="UTF-8"?>
+<office:document {ODF_NS} office:mimetype="application/vnd.oasis.opendocument.text">
+<office:body><office:text>
+<text:p>Status <text:conditional-text text:condition="ooow:1==1" text:string-value-if-true="Confidential draft" text:string-value-if-false="Secret final" text:current-value="true">Confidential draft</text:conditional-text> and <text:hidden-text text:condition="ooow:1==0" text:string-value="Secret note" text:is-hidden="false">Secret note</text:hidden-text></text:p>
+</office:text></office:body></office:document>
+"""
+    tmp = tempfile.mkdtemp()
+    for name, ext, body in (("extras", "odp", odp), ("extras", "odt", odt)):
+        src = os.path.join(tmp, f"{name}.f{ext}")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write(body)
+        subprocess.run(["soffice", "--headless", "--convert-to", ext, "--outdir", tmp, src], check=True, capture_output=True, timeout=180)
+        shutil.copy(os.path.join(tmp, f"{name}.{ext}"), os.path.join(OUT, f"{name}.{ext}"))
+    shutil.rmtree(tmp)
+
+
 def make_odf_variants():
     """The same documents saved as OpenDocument by LibreOffice (.odt / .ods / .odp): headers and footers in
     styles.xml, a text watermark shape, comments, slide notes, a chart object with its rendered replacement picture,
@@ -371,4 +424,5 @@ if __name__ == "__main__":
     make_libreoffice_variants()
     make_odf_variants()
     make_metafiles()
+    make_odf_extras()
     print("fixtures written to", os.path.abspath(OUT))

@@ -43,7 +43,7 @@ export function scanOdfExtras(pkg: OdfPackage, compiled: CompiledRules): { candi
   }
 
   // ---- settings.xml: printer and other values ----
-  const settings = pkg.has('settings.xml') ? pkg.xml('settings.xml') : undefined;
+  const settings = pkg.tryXml('settings.xml');
   if (settings) {
     const items = Array.from(settings.getElementsByTagNameNS(CONFIG, 'config-item'));
     const byName = (name: string) => items.filter((el) => el.getAttributeNS(CONFIG, 'name') === name);

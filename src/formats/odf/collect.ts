@@ -42,7 +42,7 @@ export function odfParagraphSegments(p: Element): { segments: Segment[]; nodes: 
         }
         if (BLOCKS.has(c.localName) || c.localName === 'note' || c.localName === 'list') continue;
       }
-      if (c.namespaceURI === ODF.office && (c.localName === 'annotation' || c.localName === 'annotation-end')) continue;
+      if ((c.namespaceURI === ODF.office || c.namespaceURI === ODF.officeooo) && (c.localName === 'annotation' || c.localName === 'annotation-end')) continue;
       if (c.namespaceURI === ODF.draw) continue; // frames, shapes: their paragraphs are separate units
       walk(c);
     }
@@ -141,7 +141,7 @@ export function collectPart(pkg: OdfPackage, part: string, format: OdfFormat): T
     for (let a = el.parentElement; a; a = a.parentElement) {
       const ns = a.namespaceURI;
       const ln = a.localName;
-      if (ns === ODF.office && ln === 'annotation') annotation = true;
+      if ((ns === ODF.office || ns === ODF.officeooo) && ln === 'annotation') annotation = true;
       else if (ns === ODF.style && /^(header|footer)(-left|-first)?$/.test(ln)) header = header || ln.replace(/-.*/, '');
       else if (ns === ODF.style && ln === 'master-page') master = true;
       else if (ns === ODF.presentation && ln === 'notes') notes = true;
@@ -224,17 +224,74 @@ export function collectPart(pkg: OdfPackage, part: string, format: OdfFormat): T
     });
   }
 
-  // ---- attribute text: cell string values, user field values ----
+  // ---- Impress header / footer / date fields: plain text declared once in content.xml, shown on every slide ----
+  let di = 0;
+  for (const local of ['header-decl', 'footer-decl', 'date-time-decl']) {
+    for (const el of Array.from(doc.getElementsByTagNameNS(ODF.presentation, local))) {
+      const { segments, nodes } = odfParagraphSegments(el);
+      units.push({
+        part,
+        key: `decl${di++}`,
+        location: local === 'header-decl' ? 'header' : 'footer',
+        where: local === 'header-decl' ? '投影片頁首' : local === 'footer-decl' ? '投影片頁尾' : '投影片日期欄位',
+        segments,
+        refs: nodes.map(() => null),
+        write: (after) => {
+          let changed = false;
+          after.forEach((t, i) => {
+            const n = nodes[i];
+            if (n && n.data !== t) {
+              n.data = t;
+              changed = true;
+            }
+          });
+          if (changed) markDirty();
+        },
+      });
+    }
+  }
+
+  // ---- attribute text: cell string values, user field values, hidden / conditional text, slide names, links ----
   let ai = 0;
+  const unit = (el: Element, ns: string, local: string, value: string, w: Where) =>
+    units.push(attrUnit(el, ns, local, value, { part, key: `a${ai++}`, location: w.location, where: w.where, page: w.page, reportOnly: w.reportOnly }, markDirty));
+  // slide names are what custom shows and "go to slide" links point at: renaming them then breaks those
+  const slideRefs = doc.getElementsByTagNameNS(ODF.presentation, 'show').length > 0 || Array.from(doc.getElementsByTagNameNS('*', '*')).some((el) => (el.getAttributeNS(ODF.xlink, 'href') ?? '').startsWith('#'));
   for (const el of Array.from(doc.getElementsByTagNameNS('*', '*'))) {
     const value = el.getAttributeNS(ODF.office, 'string-value');
-    if (value === null || value === '') continue;
     // a formula cell's cached result: its displayed text:p is already reported, the formula is the source of truth
-    if (el.hasAttributeNS(ODF.table, 'formula')) continue;
-    const isField = el.namespaceURI === ODF.text;
-    const name = isField ? el.getAttributeNS(ODF.text, 'name') ?? '' : '';
-    const w: Where = isField ? { location: 'other', where: `欄位「${name}」的值` } : classify(el.firstElementChild ?? el);
-    units.push(attrUnit(el, ODF.office, 'string-value', value, { part, key: `a${ai++}`, location: w.location, where: w.where, page: w.page, reportOnly: w.reportOnly }, markDirty));
+    if (value && !el.hasAttributeNS(ODF.table, 'formula')) {
+      const isField = el.namespaceURI === ODF.text;
+      const name = isField ? el.getAttributeNS(ODF.text, 'name') ?? '' : '';
+      unit(el, ODF.office, 'string-value', value, isField ? { location: 'other', where: `欄位「${name}」的值` } : classify(el.firstElementChild ?? el));
+    }
+    if (el.namespaceURI === ODF.text && (el.localName === 'hidden-text' || el.localName === 'conditional-text')) {
+      // the field's texts are kept in attributes and shown again when the condition is re-evaluated
+      const w = classify(el);
+      const label = el.localName === 'hidden-text' ? '隱藏文字欄位' : '條件文字欄位';
+      for (const local of el.localName === 'hidden-text' ? ['string-value'] : ['string-value-if-true', 'string-value-if-false']) {
+        const v = el.getAttributeNS(ODF.text, local);
+        if (v) unit(el, ODF.text, local, v, { ...w, where: `${w.where}（${label}）` });
+      }
+    }
+    if (el.namespaceURI === ODF.draw && el.localName === 'page' && !embedded) {
+      const v = el.getAttributeNS(ODF.draw, 'name');
+      const n = pages.get(el);
+      if (v)
+        unit(el, ODF.draw, 'name', v, {
+          location: 'body',
+          where: n ? `第 ${n} 張投影片的名稱` : '投影片名稱',
+          page: n,
+          reportOnly: slideRefs ? '這份簡報有自訂放映或連到投影片的連結，它們以名稱指向投影片。請在 LibreOffice 中手動重新命名投影片。' : undefined,
+        });
+    }
+    if ((el.namespaceURI === ODF.text || el.namespaceURI === ODF.draw) && el.localName === 'a') {
+      const href = el.getAttributeNS(ODF.xlink, 'href');
+      if (href && !href.startsWith('#')) {
+        const w = classify(el);
+        unit(el, ODF.xlink, 'href', href, { ...w, where: `${w.where}（連結位址）`, reportOnly: '連結位址含有字眼。改寫位址會改變連結指向的地方，請在 LibreOffice 中手動修改或移除連結。' });
+      }
+    }
   }
 
   // ---- alternative text of images and shapes ----
@@ -263,6 +320,8 @@ export function collectPart(pkg: OdfPackage, part: string, format: OdfFormat): T
   return units;
 }
 
+const PREFIX: Record<string, string> = { [ODF.office]: 'office', [ODF.text]: 'text', [ODF.draw]: 'draw', [ODF.xlink]: 'xlink' };
+
 function attrUnit(el: Element, ns: string, local: string, value: string, base: Omit<TextUnit, 'segments' | 'refs'>, markDirty: () => void): TextUnit {
   return {
     ...base,
@@ -270,7 +329,7 @@ function attrUnit(el: Element, ns: string, local: string, value: string, base: O
     refs: [null],
     write: ([t]) => {
       if (t === undefined || t === value) return;
-      el.setAttributeNS(ns, el.getAttributeNodeNS(ns, local)?.name ?? `office:${local}`, t);
+      el.setAttributeNS(ns, el.getAttributeNodeNS(ns, local)?.name ?? `${PREFIX[ns] ?? 'office'}:${local}`, t);
       markDirty();
     },
   };

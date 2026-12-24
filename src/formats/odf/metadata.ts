@@ -30,7 +30,7 @@ export function scanOdfMetadata(pkg: OdfPackage, compiled: CompiledRules, prefix
   const units: TextUnit[] = [];
   const candidates: Candidate[] = [];
   const path = `${prefix}meta.xml`;
-  const doc = pkg.has(path) ? pkg.xml(path) : undefined;
+  const doc = pkg.tryXml(path);
   const markDirty = () => pkg.markDirty(path);
 
   if (doc) {
@@ -76,6 +76,34 @@ export function scanOdfMetadata(pkg: OdfPackage, compiled: CompiledRules, prefix
         },
         remove: () => {
           el.textContent = '';
+          markDirty();
+        },
+      });
+    }
+
+    // ---- the template the document was made from: its path often holds the user name or a company share ----
+    for (const tpl of Array.from(doc.getElementsByTagNameNS(ODF.meta, 'template'))) {
+      const href = tpl.getAttributeNS(ODF.xlink, 'href') ?? '';
+      const title = tpl.getAttributeNS(ODF.xlink, 'title') ?? '';
+      const shown = [title, href].filter(Boolean).join(' — ');
+      if (!shown) continue;
+      const hit = findHits(href, compiled).length > 0 || findHits(title, compiled).length > 0;
+      candidates.push({
+        finding: {
+          id: `${path}#template`,
+          kind: 'metadata',
+          location: 'property',
+          matchText: shown,
+          context: { before: '範本：', match: shown, after: '' },
+          where: '文件屬性：範本',
+          part: path,
+          confidence: hit ? 'high' : 'medium',
+          removable: true,
+          defaultSelected: true,
+          note: '建立文件時使用的範本路徑，常含使用者名稱或公司伺服器位置。清除後文件不再連結範本，內容不受影響。',
+        },
+        remove: () => {
+          tpl.parentNode?.removeChild(tpl);
           markDirty();
         },
       });
@@ -192,17 +220,18 @@ export function scanOdfMetadata(pkg: OdfPackage, compiled: CompiledRules, prefix
 
 /**
  * Names of comment and tracked-change authors: `dc:creator` (and LibreOffice's `meta:creator-initials`) inside
- * office:annotation and office:change-info. One finding per document; removal replaces every name with "Author".
+ * office:annotation (officeooo:annotation on Impress slides) and office:change-info. One finding per document; removal replaces every name with "Author".
  */
 export function scanOdfAuthors(pkg: OdfPackage, parts: readonly string[]): Candidate[] {
   const names = new Set<string>();
   const edits: Array<() => void> = [];
   for (const path of parts) {
-    const doc = pkg.xml(path);
+    const doc = pkg.tryXml(path);
     if (!doc) continue;
     for (const el of [...Array.from(doc.getElementsByTagNameNS(ODF.dc, 'creator')), ...Array.from(doc.getElementsByTagNameNS(ODF.meta, 'creator-initials'))]) {
       const owner = el.parentElement;
-      if (!owner || owner.namespaceURI !== ODF.office || (owner.localName !== 'annotation' && owner.localName !== 'change-info')) continue;
+      const annotation = owner?.localName === 'annotation' && (owner.namespaceURI === ODF.office || owner.namespaceURI === ODF.officeooo);
+      if (!owner || (!annotation && !(owner.namespaceURI === ODF.office && owner.localName === 'change-info'))) continue;
       const value = el.textContent ?? '';
       const replacement = el.localName === 'creator-initials' ? 'A' : 'Author';
       if (!value || value === replacement) continue;

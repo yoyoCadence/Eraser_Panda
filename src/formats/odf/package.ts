@@ -14,6 +14,8 @@ export const ODF = {
   manifest: 'urn:oasis:names:tc:opendocument:xmlns:manifest:1.0',
   xlink: 'http://www.w3.org/1999/xlink',
   chart: 'urn:oasis:names:tc:opendocument:xmlns:chart:1.0',
+  /** LibreOffice extensions: Impress writes slide comments as officeooo:annotation */
+  officeooo: 'http://openoffice.org/2009/office',
 } as const;
 
 /** Fixed zip timestamp → byte-identical output for identical input (reproducible, testable). */
@@ -66,6 +68,15 @@ export class OdfPackage {
     const doc = parseXml(text, path);
     this.docs.set(path, { doc, text });
     return doc;
+  }
+
+  /** Like `xml`, but undefined for a part that is missing or does not parse (a broken part is warned about once, by the text scan). */
+  tryXml(path: string): Document | undefined {
+    try {
+      return this.xml(path);
+    } catch {
+      return undefined;
+    }
   }
 
   markDirty(path: string): void {
