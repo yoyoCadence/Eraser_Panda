@@ -262,6 +262,55 @@ describe('odp specifics', () => {
   });
 });
 
+/** sample.odt with a saved older version (File → Versions) and a named office printer, as LibreOffice stores them. */
+function withVersionAndPrinter(): Uint8Array {
+  const p = parts(load('sample.odt'));
+  p['Versions/Version1'] = load('sample.odt');
+  p['VersionList.xml'] = strToU8(
+    '<?xml version="1.0" encoding="UTF-8"?><VL:version-list xmlns:VL="http://openoffice.org/2001/versions" xmlns:dc="http://purl.org/dc/elements/1.1/">' +
+      '<VL:version-entry VL:title="Version1" VL:comment="draft" VL:creator="Jane Doe" dc:creator="Jane Doe" VL:date-time="2026-12-01T10:00:00"/></VL:version-list>',
+  );
+  p['META-INF/manifest.xml'] = strToU8(
+    strFromU8(p['META-INF/manifest.xml']!).replace('</manifest:manifest>', ' <manifest:file-entry manifest:full-path="Versions/Version1" manifest:media-type=""/>\n</manifest:manifest>'),
+  );
+  p['settings.xml'] = strToU8(strFromU8(p['settings.xml']!).replace(/>Generic Printer</, '>\\\\ACME-FS01\\Finance-3F<'));
+  return zipSync(p);
+}
+
+describe('saved versions and printer settings', () => {
+  it('finds the saved versions and the printer, and removes them with their manifest entries', async () => {
+    const compiled = compileRules(ctx.rules);
+    const input = withVersionAndPrinter();
+    expect(rawScan('odt', input, compiled).some((h) => h.where.startsWith('Versions/Version1!'))).toBe(true);
+    const { scan, out, rescan } = await cleanAll(odtHandler, input);
+    const versions = scan.findings.find((f) => f.id === 'Versions/#versions')!;
+    expect(versions.matchText).toBe('已儲存的舊版本（1 個）');
+    expect(scan.findings.find((f) => f.id === 'settings.xml#identity:printer')?.matchText).toBe('\\\\ACME-FS01\\Finance-3F');
+    expect(rescan.findings.filter((f) => f.removable)).toEqual([]);
+    const p = parts(out);
+    expect(Object.keys(p).filter((k) => k.startsWith('Versions/') || k === 'VersionList.xml')).toEqual([]);
+    expect(strFromU8(p['META-INF/manifest.xml']!)).not.toMatch(/Versions/);
+    const settings = strFromU8(p['settings.xml']!);
+    expect(settings).not.toMatch(/ACME-FS01|PrinterName|PrinterSetup/);
+    expect(settings).toMatch(/PrinterIndependentLayout/); // other settings stay
+    expect(rawScan('odt', out, compiled)).toEqual([]);
+    assertOpens(out, 'odt');
+  }, 180000);
+
+  it('does not flag the neutral printer LibreOffice writes by default', async () => {
+    const { findings } = await odtHandler.scan(load('sample.odt'), ctx);
+    expect(findings.some((f) => f.id === 'settings.xml#identity:printer')).toBe(false);
+    expect(findings.some((f) => f.id === 'Versions/#versions')).toBe(false);
+  });
+
+  it('warns that a signed document loses its signature', async () => {
+    const p = parts(load('sample.odt'));
+    p['META-INF/documentsignatures.xml'] = strToU8('<document-signatures xmlns="urn:oasis:names:tc:opendocument:xmlns:digitalsignature:1.0"/>');
+    const { warnings } = await odtHandler.scan(zipSync(p), ctx);
+    expect(warnings.join()).toMatch(/數位簽章/);
+  });
+});
+
 describe('detection', () => {
   it('refuses an encrypted OpenDocument file', () => {
     const p = parts(load('sample.odt'));

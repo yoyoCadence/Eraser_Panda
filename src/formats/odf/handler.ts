@@ -3,6 +3,7 @@ import { compileRules, findHits, type CompiledRules } from '../../core/matcher';
 import { buildPreview } from '../../core/preview';
 import { UserFacingError, type FormatHandler, type ScanContext, type ScanResult } from '../../core/types';
 import { collectPart, formulaCells, type OdfFormat } from './collect';
+import { scanOdfExtras } from './extras';
 import { scanOdfImages } from './images';
 import { scanOdfAuthors, scanOdfMetadata } from './metadata';
 import { ODF, OdfPackage, isEncryptedOdf, odfFormatOf } from './package';
@@ -42,7 +43,15 @@ async function collect(pkg: OdfPackage, format: OdfFormat, compiled: CompiledRul
   }
   const meta = scanOdfMetadata(pkg, compiled);
   units = [...units, ...meta.units];
-  const candidates: Candidate[] = [...unitCandidates(units, compiled), ...(await scanOdfImages(pkg, format, ctx)), ...meta.candidates, ...scanOdfAuthors(pkg, parts)];
+  const extras = scanOdfExtras(pkg, compiled);
+  warnings.push(...extras.warnings);
+  const candidates: Candidate[] = [
+    ...unitCandidates(units, compiled),
+    ...(await scanOdfImages(pkg, format, ctx)),
+    ...meta.candidates,
+    ...scanOdfAuthors(pkg, parts),
+    ...extras.candidates,
+  ];
 
   // ---- spreadsheet: sheet names and formula text are reported, not changed ----
   let pageCount: number | undefined;
