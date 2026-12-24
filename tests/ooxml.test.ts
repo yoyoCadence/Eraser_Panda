@@ -545,6 +545,46 @@ function withPrinterSettings(name: string): Uint8Array {
   return zipSync(p);
 }
 
+describe('external targets', () => {
+  function withTemplateAndLink(): Uint8Array {
+    const p = parts(load('sample.docx'));
+    const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    p['word/_rels/settings.xml.rels'] = strToU8(
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
+        `<Relationship Id="rIdT" Type="${R}/attachedTemplate" Target="file:///C:\\Users\\jdoe\\AppData\\Roaming\\Microsoft\\Templates\\ACME%20Report.dotm" TargetMode="External"/></Relationships>`,
+    );
+    p['word/settings.xml'] = strToU8(
+      strFromU8(p['word/settings.xml']!).replace(/(<w:settings\b[^>]*>)/, `$1<w:attachedTemplate xmlns:r="${R}" r:id="rIdT"/>`),
+    );
+    p['word/_rels/document.xml.rels'] = strToU8(
+      strFromU8(p['word/_rels/document.xml.rels']!).replace('</Relationships>', `<Relationship Id="rIdL" Type="${R}/hyperlink" Target="https://intranet.example.com/Confidential/q3" TargetMode="External"/></Relationships>`),
+    );
+    return zipSync(p);
+  }
+
+  it('removes the attached template path with its relationship', async () => {
+    const input = withTemplateAndLink();
+    const scan = await docxHandler.scan(input, ctx);
+    const t = scan.findings.find((f) => f.id.startsWith('word/settings.xml#template:'))!;
+    expect(t.matchText).toBe('file:///C:\\Users\\jdoe\\AppData\\Roaming\\Microsoft\\Templates\\ACME Report.dotm');
+    expect([t.removable, t.defaultSelected]).toEqual([true, true]);
+    const out = await docxHandler.apply(input, ctx, new Set([t.id]));
+    const q = parts(out);
+    expect(strFromU8(q['word/settings.xml']!)).not.toMatch(/attachedTemplate/);
+    expect(strFromU8(q['word/_rels/settings.xml.rels']!)).not.toMatch(/jdoe/);
+    assertOpens(out, 'docx');
+  });
+
+  it('reports a keyword in a link address without changing the link', async () => {
+    const input = withTemplateAndLink();
+    const scan = await docxHandler.scan(input, ctx);
+    const l = scan.findings.find((f) => f.id === 'word/_rels/document.xml.rels#external:rIdL')!;
+    expect([l.matchText, l.removable]).toEqual(['Confidential', false]);
+    const { out } = await cleanAll(docxHandler, input);
+    expect(strFromU8(parts(out)['word/_rels/document.xml.rels']!)).toMatch(/intranet\.example\.com\/Confidential/);
+  });
+});
+
 describe('printer settings', () => {
   it('lists the printer name and removes the part, its relationship and the pageSetup r:id', async () => {
     const input = withPrinterSettings('\\\\FINSRV01\\HP-Finance-3F');
