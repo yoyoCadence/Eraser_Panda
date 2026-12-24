@@ -1,4 +1,5 @@
 import type { Candidate } from '../../core/candidates';
+import { metafileRaster } from '../../core/metafile';
 import { dataUrl, logoHash, mimeOf, pngDecode, pngEncode, sameLogo, thumbnail, type Pixels } from '../../core/image';
 import type { LocationKind, ScanContext } from '../../core/types';
 import { OoxmlPackage } from './package';
@@ -74,6 +75,13 @@ function containerOf(el: Element, format: Format): Element | null {
 export async function describeMedia(bytes: Uint8Array | undefined, path: string, ctx: ScanContext): Promise<{ thumb?: string; hash?: string }> {
   const mime = mimeOf(path);
   if (!bytes || !mime) return {};
+  if (mime === 'image/emf' || mime === 'image/wmf') {
+    // vector metafiles are not drawn; the bitmap a pasted logo usually is inside them is enough
+    const raster = metafileRaster(bytes);
+    if (!raster) return {};
+    if ('pixels' in raster) return { thumb: dataUrl(pngEncode(thumbnail(raster.pixels)), 'image/png'), hash: logoHash(raster.pixels) };
+    return describeMedia(raster.bytes, raster.mime === 'image/png' ? 'inner.png' : 'inner.jpg', ctx);
+  }
   let pixels: Pixels | null = null;
   if (mime === 'image/png') pixels = pngDecode(bytes);
   else if (ctx.decodeImage && /jpeg|gif|bmp|webp/.test(mime)) pixels = await ctx.decodeImage(bytes, mime);

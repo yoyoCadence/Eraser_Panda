@@ -463,6 +463,24 @@ describe('logos', () => {
     assertOpens(out, 'xlsx');
   });
 
+  it('compares a logo stored as an EMF metafile with the sample, shows its thumbnail and removes it', async () => {
+    const { logoHash, pngDecode } = await import('../src/core/image');
+    const photo = logoHash(pngDecode(new Uint8Array(readFileSync('tests/fixtures/photo.png')))!);
+    const p = parts(load('sample.docx'));
+    // the header picture, replaced by the photo as LibreOffice saves it to EMF
+    delete p['word/media/image1.png'];
+    p['word/media/image1.emf'] = load('photo.emf');
+    p['word/_rels/header1.xml.rels'] = strToU8(strFromU8(p['word/_rels/header1.xml.rels']!).replace('media/image1.png', 'media/image1.emf'));
+    p['[Content_Types].xml'] = strToU8(strFromU8(p['[Content_Types].xml']!).replace('</Types>', '<Default Extension="emf" ContentType="image/x-emf"/></Types>'));
+    const input = zipSync(p);
+    const { findings } = await docxHandler.scan(input, { ...ctx, logoHashes: [photo] });
+    const logo = findings.find((f) => f.part === 'word/media/image1.emf')!;
+    expect(logo.matchText).toBe('Logo（符合樣本）');
+    expect(logo.thumbnail).toMatch(/^data:image\/png/);
+    const out = await docxHandler.apply(input, ctx, new Set([logo.id]));
+    expect(parts(out)['word/media/image1.emf']).toBeUndefined();
+  });
+
   it('matches a logo sample even where heuristics would not flag it', async () => {
     const { logoHash, pngDecode } = await import('../src/core/image');
     const photo = logoHash(pngDecode(new Uint8Array(readFileSync('tests/fixtures/photo.png')))!);

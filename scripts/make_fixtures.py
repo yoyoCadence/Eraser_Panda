@@ -319,6 +319,20 @@ def make_libreoffice_variants():
     shutil.rmtree(tmp)
 
 
+def make_metafiles():
+    """photo.png saved by LibreOffice as EMF and WMF: real metafiles that wrap a bitmap (EMR_STRETCHDIBITS + EMF+)."""
+    import shutil
+    import subprocess
+    import tempfile
+
+    tmp = tempfile.mkdtemp()
+    shutil.copy(PHOTO, os.path.join(tmp, "photo.png"))
+    for ext in ("emf", "wmf"):
+        subprocess.run(["soffice", "--headless", "--convert-to", ext, "--outdir", tmp, os.path.join(tmp, "photo.png")], check=True, capture_output=True, timeout=180)
+        shutil.copy(os.path.join(tmp, f"photo.{ext}"), os.path.join(OUT, f"photo.{ext}"))
+    shutil.rmtree(tmp)
+
+
 def make_odf_variants():
     """The same documents saved as OpenDocument by LibreOffice (.odt / .ods / .odp): headers and footers in
     styles.xml, a text watermark shape, comments, slide notes, a chart object with its rendered replacement picture,
@@ -345,4 +359,5 @@ if __name__ == "__main__":
     make_table_xlsx()
     make_libreoffice_variants()
     make_odf_variants()
+    make_metafiles()
     print("fixtures written to", os.path.abspath(OUT))
