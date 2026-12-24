@@ -131,7 +131,7 @@ describe.each([
 describe('odt specifics', () => {
   it('finds labels in every hiding place', async () => {
     const { findings } = await odtHandler.scan(load('sample.odt'), ctx);
-    const by = (loc: string) => findings.filter((f) => f.location === loc).map((f) => f.matchText);
+    const by = (loc: string) => findings.filter((f) => f.location === loc && f.kind !== 'image').map((f) => f.matchText);
     expect(by('header')).toEqual(['Confidential']);
     expect(by('watermark')).toEqual(['CONFIDENTIAL']);
     expect(by('footer')).toEqual(['Restricted', 'Internal Use Only']);
@@ -163,6 +163,63 @@ describe('odt specifics', () => {
     const b = parts(out);
     for (const k of Object.keys(a)) if (k !== 'styles.xml') expect(b[k], k).toEqual(a[k]);
     expect(strFromU8(b['styles.xml']!)).not.toMatch(/ACME Confidential/);
+  });
+});
+
+describe('logo pictures', () => {
+  it.each([
+    ['sample.odt', odtHandler, '頁首'],
+    ['sample.ods', odsHandler, '共 2 處'],
+    ['sample.odp', odpHandler, '共 2 處'],
+  ] as const)('%s: finds the logo and removes every use and the picture file', async (name, handler, where) => {
+    const input = load(name);
+    const { scan, out } = await cleanAll(handler, input);
+    const logos = scan.findings.filter((f) => f.id.endsWith('#logo'));
+    expect(logos).toHaveLength(1);
+    expect(logos[0]!.where).toContain(where);
+    expect(logos[0]!.thumbnail).toMatch(/^data:image\/png/);
+    const media = logos[0]!.part!;
+    const p = parts(out);
+    expect(p[media]).toBeUndefined();
+    for (const k of ['content.xml', 'styles.xml', 'META-INF/manifest.xml']) expect(strFromU8(p[k]!), k).not.toContain(media);
+  });
+
+  it('one finding removes every use of the picture, a plain body copy included', async () => {
+    const input = load('sample.odt');
+    const z = parts(input);
+    const logo = (await odtHandler.scan(input, ctx)).findings.find((f) => f.id.endsWith('#logo'))!.part!;
+    // the same picture also placed in the body, where it is not a logo candidate by itself
+    z['content.xml'] = strToU8(
+      strFromU8(z['content.xml']!).replace(
+        '</office:text>',
+        `<text:p><draw:frame draw:name="Again"><draw:image xlink:href="${logo}" xlink:type="simple"/></draw:frame></text:p></office:text>`,
+      ),
+    );
+    const doc = zipSync(z);
+    const scan = await odtHandler.scan(doc, ctx);
+    const f = scan.findings.find((x) => x.id.endsWith('#logo'))!;
+    expect(f.where).toContain('共 2 處');
+    const out = await odtHandler.apply(doc, ctx, new Set([f.id]));
+    expect(parts(out)[logo]).toBeUndefined();
+    expect(strFromU8(parts(out)['content.xml']!)).not.toContain(logo);
+  });
+
+  it('keeps the picture file while something else still refers to it', async () => {
+    const z = parts(load('sample.odt'));
+    const logo = (await odtHandler.scan(load('sample.odt'), ctx)).findings.find((f) => f.id.endsWith('#logo'))!.part!;
+    z['styles.xml'] = strToU8(strFromU8(z['styles.xml']!).replace('<office:styles>', `<office:styles><draw:fill-image draw:name="Bg" xlink:href="${logo}" xlink:type="simple"/>`));
+    const doc = zipSync(z);
+    const f = (await odtHandler.scan(doc, ctx)).findings.find((x) => x.id.endsWith('#logo'))!;
+    const out = await odtHandler.apply(doc, ctx, new Set([f.id]));
+    expect(parts(out)[logo]).toEqual(parts(doc)[logo]);
+    expect(strFromU8(parts(out)['styles.xml']!)).not.toMatch(/draw:name="Image2"/);
+  });
+
+  it('matches a logo sample even where the heuristics would not flag it', async () => {
+    const { logoHash, pngDecode } = await import('../src/core/image');
+    const photo = logoHash(pngDecode(new Uint8Array(readFileSync('tests/fixtures/photo.png')))!);
+    const { findings } = await odtHandler.scan(load('sample.odt'), { ...ctx, logoHashes: [photo] });
+    expect(findings.filter((f) => f.matchText === 'Logo（符合樣本）')).toHaveLength(1);
   });
 });
 

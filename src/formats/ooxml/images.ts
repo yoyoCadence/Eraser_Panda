@@ -70,8 +70,8 @@ function containerOf(el: Element, format: Format): Element | null {
   return c;
 }
 
-async function describeMedia(pkg: OoxmlPackage, path: string, ctx: ScanContext): Promise<{ thumb?: string; hash?: string }> {
-  const bytes = pkg.bytes(path);
+/** Thumbnail and logo hash of a picture (PNG decoded here, other raster formats by the browser's decoder). */
+export async function describeMedia(bytes: Uint8Array | undefined, path: string, ctx: ScanContext): Promise<{ thumb?: string; hash?: string }> {
   const mime = mimeOf(path);
   if (!bytes || !mime) return {};
   let pixels: Pixels | null = null;
@@ -127,7 +127,7 @@ export async function scanOoxmlImages(pkg: OoxmlPackage, format: Format, ctx: Sc
     const watermark = uses.some((u) => u.watermark);
     const places = new Set(uses.map((u) => u.part));
     const repeated = places.size >= 2 && format !== 'docx';
-    const info = await describeMedia(pkg, media, ctx);
+    const info = await describeMedia(pkg.bytes(media), media, ctx);
     const sample = !!info.hash && !!ctx.logoHashes?.some((h) => sameLogo(h, info.hash!));
     if (!strong && !repeated && !sample && !watermark) continue;
     const primary = uses.find((u) => u.watermark) ?? uses.find((u) => partRole(pkg, format, u.part, slideNo)?.strong) ?? uses[0]!;
@@ -168,7 +168,7 @@ export async function scanOoxmlImages(pkg: OoxmlPackage, format: Format, ctx: Sc
 }
 
 /** Cheap content identity for media files (length + FNV-1a over the bytes). */
-function contentKey(b: Uint8Array): string {
+export function contentKey(b: Uint8Array): string {
   let h = 0x811c9dc5;
   for (let i = 0; i < b.length; i++) {
     h ^= b[i]!;

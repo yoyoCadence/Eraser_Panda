@@ -3,6 +3,7 @@ import { compileRules, findHits, type CompiledRules } from '../../core/matcher';
 import { buildPreview } from '../../core/preview';
 import { UserFacingError, type FormatHandler, type ScanContext, type ScanResult } from '../../core/types';
 import { collectPart, formulaCells, type OdfFormat } from './collect';
+import { scanOdfImages } from './images';
 import { scanOdfAuthors, scanOdfMetadata } from './metadata';
 import { ODF, OdfPackage, isEncryptedOdf, odfFormatOf } from './package';
 
@@ -27,7 +28,7 @@ function textParts(pkg: OdfPackage): string[] {
   return [...root, ...objects];
 }
 
-function collect(pkg: OdfPackage, format: OdfFormat, compiled: CompiledRules, ctx: ScanContext): Collected {
+async function collect(pkg: OdfPackage, format: OdfFormat, compiled: CompiledRules, ctx: ScanContext): Promise<Collected> {
   const warnings: string[] = [];
   const finalizers: Array<() => void> = [];
   const parts = textParts(pkg);
@@ -41,7 +42,7 @@ function collect(pkg: OdfPackage, format: OdfFormat, compiled: CompiledRules, ct
   }
   const meta = scanOdfMetadata(pkg, compiled);
   units = [...units, ...meta.units];
-  const candidates: Candidate[] = [...unitCandidates(units, compiled), ...meta.candidates, ...scanOdfAuthors(pkg, parts)];
+  const candidates: Candidate[] = [...unitCandidates(units, compiled), ...(await scanOdfImages(pkg, format, ctx)), ...meta.candidates, ...scanOdfAuthors(pkg, parts)];
 
   // ---- spreadsheet: sheet names and formula text are reported, not changed ----
   let pageCount: number | undefined;
@@ -117,7 +118,6 @@ function collect(pkg: OdfPackage, format: OdfFormat, compiled: CompiledRules, ct
     });
   }
 
-  if (ctx.logoHashes?.length && pkg.paths.some((p) => p.startsWith('Pictures/'))) warnings.push('OpenDocument 檔案中的圖片尚未支援 Logo 比對，圖片 Logo 需另行處理。');
   if (pkg.paths.some((p) => p.startsWith('Basic/') || p.startsWith('Scripts/'))) warnings.push('文件含有巨集，巨集程式碼內的字串不會被檢查。');
 
   const preview = buildPreview(units, candidates, format === 'odp' ? 3 : 1);
@@ -136,11 +136,11 @@ export function createOdfHandler(id: OdfFormat): FormatHandler {
   return {
     id,
     async scan(input: Uint8Array, ctx: ScanContext): Promise<ScanResult> {
-      const c = collect(open(input, id), id, compileRules(ctx.rules), ctx);
+      const c = await collect(open(input, id), id, compileRules(ctx.rules), ctx);
       return { format: id, findings: c.candidates.map((x) => x.finding), warnings: c.warnings, pageCount: c.pageCount, preview: c.preview };
     },
     async apply(input: Uint8Array, ctx: ScanContext, removeIds: ReadonlySet<string>): Promise<Uint8Array> {
-      const c = collect(open(input, id), id, compileRules(ctx.rules), ctx);
+      const c = await collect(open(input, id), id, compileRules(ctx.rules), ctx);
       const selected = c.candidates.filter((x) => x.finding.removable && removeIds.has(x.finding.id));
       for (const s of selected) s.touched = true;
       applyCandidates(selected);
