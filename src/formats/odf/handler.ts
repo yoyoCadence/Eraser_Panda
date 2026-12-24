@@ -32,11 +32,12 @@ function textParts(pkg: OdfPackage): string[] {
 async function collect(pkg: OdfPackage, format: OdfFormat, compiled: CompiledRules, ctx: ScanContext): Promise<Collected> {
   const warnings: string[] = [];
   const finalizers: Array<() => void> = [];
-  const parts = textParts(pkg);
+  const parts: string[] = [];
   let units: TextUnit[] = [];
-  for (const part of parts) {
+  for (const part of textParts(pkg)) {
     try {
       units.push(...collectPart(pkg, part, format));
+      parts.push(part);
     } catch {
       warnings.push(`${part} 無法解析，未檢查。`);
     }
@@ -55,7 +56,7 @@ async function collect(pkg: OdfPackage, format: OdfFormat, compiled: CompiledRul
 
   // ---- spreadsheet: sheet names and formula text are reported, not changed ----
   let pageCount: number | undefined;
-  const content = pkg.has('content.xml') ? pkg.xml('content.xml') : undefined;
+  const content = pkg.tryXml('content.xml');
   if (format === 'ods' && content) {
     const sheets = Array.from(content.getElementsByTagNameNS(ODF.table, 'table')).filter((t) => t.parentElement?.namespaceURI === ODF.office);
     pageCount = sheets.length || undefined;
@@ -114,7 +115,7 @@ async function collect(pkg: OdfPackage, format: OdfFormat, compiled: CompiledRul
       if (!mine.some((c) => c.touched)) return;
       pkg.removePart(replacement);
       for (const part of ['content.xml', 'styles.xml']) {
-        const doc = pkg.has(part) ? pkg.xml(part) : undefined;
+        const doc = pkg.tryXml(part);
         if (!doc) continue;
         for (const img of Array.from(doc.getElementsByTagNameNS(ODF.draw, 'image'))) {
           const href = (img.getAttributeNS(ODF.xlink, 'href') ?? '').replace(/^\.\//, '');

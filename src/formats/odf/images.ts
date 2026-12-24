@@ -37,7 +37,7 @@ function roleOf(frame: Element, part: string, format: OdfFormat, pages: Map<Elem
       const n = pages.get(p);
       return { location: 'body', where: n ? `第 ${n} 張投影片` : '投影片', page: n, strong: false, place: `page:${n ?? '?'}` };
     }
-    if (p.namespaceURI === ODF.table && p.localName === 'table' && p.parentElement?.namespaceURI === ODF.office) {
+    if (format === 'ods' && p.namespaceURI === ODF.table && p.localName === 'table' && p.parentElement?.namespaceURI === ODF.office) {
       const n = pages.get(p);
       return { location: 'body', where: `工作表「${p.getAttributeNS(ODF.table, 'name') ?? ''}」`, page: n, strong: false, place: `sheet:${n ?? '?'}` };
     }
@@ -54,7 +54,7 @@ function roleOf(frame: Element, part: string, format: OdfFormat, pages: Map<Elem
 export async function scanOdfImages(pkg: OdfPackage, format: OdfFormat, ctx: ScanContext): Promise<Candidate[]> {
   const uses = new Map<string, Use[]>();
   for (const part of ['styles.xml', 'content.xml']) {
-    const doc = pkg.has(part) ? pkg.xml(part) : undefined;
+    const doc = pkg.tryXml(part);
     if (!doc) continue;
     const pages = new Map<Element, number>();
     Array.from(doc.getElementsByTagNameNS(ODF.draw, 'page')).forEach((p, i) => pages.set(p, i + 1));
@@ -116,11 +116,17 @@ export async function scanOdfImages(pkg: OdfPackage, format: OdfFormat, ctx: Sca
         note: `${reasons.join('、')}；${list.length > 1 ? `將移除全部 ${list.length} 處` : '圖片將被移除'}`,
       },
       remove: () => {
+        // a frame can hold the same logo twice (LibreOffice keeps an SVG with a PNG fallback): drop every picture in it
+        const pictures = new Set(mediaList);
         for (const u of list) {
+          for (const img of Array.from(u.frame.getElementsByTagNameNS(ODF.draw, 'image'))) {
+            const href = (img.getAttributeNS(ODF.xlink, 'href') ?? '').replace(/^\.\//, '');
+            if (href.startsWith('Pictures/')) pictures.add(href);
+          }
           u.frame.parentNode?.removeChild(u.frame);
           pkg.markDirty(u.part);
         }
-        for (const m of mediaList) if (!stillReferenced(pkg, m)) pkg.removePart(m);
+        for (const m of pictures) if (pkg.has(m) && !stillReferenced(pkg, m)) pkg.removePart(m);
       },
     });
   }
@@ -131,9 +137,9 @@ export async function scanOdfImages(pkg: OdfPackage, format: OdfFormat, ctx: Sca
 function stillReferenced(pkg: OdfPackage, path: string): boolean {
   for (const part of pkg.paths) {
     if (!part.endsWith('.xml') || part === 'META-INF/manifest.xml') continue;
-    const doc = pkg.xml(part);
-    if (!doc) continue;
-    const xml = new XMLSerializer().serializeToString(doc);
+    // a part that does not parse (an empty Configurations2 file, a broken object) is searched as raw text
+    const doc = pkg.tryXml(part);
+    const xml = doc ? new XMLSerializer().serializeToString(doc) : pkg.text(part) ?? '';
     if (xml.includes(`"${path}"`) || xml.includes(`"./${path}"`)) return true;
   }
   return false;
