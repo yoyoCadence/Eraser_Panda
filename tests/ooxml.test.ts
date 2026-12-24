@@ -517,6 +517,75 @@ function withSheetCustomProperties(props: Array<[string, string]>): Uint8Array {
   return zipSync(p);
 }
 
+/** A Windows DEVMODE as Excel stores it in printerSettings1.bin: the device name, then the rest of the structure. */
+function devmode(name: string): Uint8Array<ArrayBuffer> {
+  const b = new Uint8Array(220);
+  for (let i = 0; i < Math.min(name.length, 31); i++) {
+    b[i * 2] = name.charCodeAt(i) & 0xff;
+    b[i * 2 + 1] = name.charCodeAt(i) >> 8;
+  }
+  new DataView(b.buffer).setUint16(64, 0x0401, true); // dmSpecVersion
+  new DataView(b.buffer).setUint16(68, 220, true); // dmSize
+  return b;
+}
+
+function withPrinterSettings(name: string): Uint8Array {
+  const p = parts(load('sample.xlsx'));
+  const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  p['xl/printerSettings/printerSettings1.bin'] = devmode(name);
+  p['xl/worksheets/_rels/sheet1.xml.rels'] = strToU8(
+    strFromU8(p['xl/worksheets/_rels/sheet1.xml.rels']!).replace('</Relationships>', `<Relationship Type="${R}/printerSettings" Target="/xl/printerSettings/printerSettings1.bin" Id="rIdPs"/></Relationships>`),
+  );
+  p['[Content_Types].xml'] = strToU8(
+    strFromU8(p['[Content_Types].xml']!).replace('</Types>', '<Override PartName="/xl/printerSettings/printerSettings1.bin" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings"/></Types>'),
+  );
+  p['xl/worksheets/sheet1.xml'] = strToU8(
+    strFromU8(p['xl/worksheets/sheet1.xml']!).replace(/(<pageMargins[^>]*\/>)/, `$1<pageSetup xmlns:r="${R}" orientation="landscape" r:id="rIdPs"/>`),
+  );
+  return zipSync(p);
+}
+
+describe('printer settings', () => {
+  it('lists the printer name and removes the part, its relationship and the pageSetup r:id', async () => {
+    const input = withPrinterSettings('\\\\FINSRV01\\HP-Finance-3F');
+    const { scan, out, rescan } = await cleanAll(xlsxHandler, input);
+    const f = scan.findings.find((x) => x.id === 'printerSettings#identity')!;
+    expect(f.matchText).toBe('\\\\FINSRV01\\HP-Finance-3F');
+    expect([f.confidence, f.defaultSelected]).toEqual(['medium', true]);
+    expect(rescan.findings.some((x) => x.id === 'printerSettings#identity')).toBe(false);
+    const q = parts(out);
+    expect(Object.keys(q).some((k) => /printerSettings/.test(k))).toBe(false);
+    expect(strFromU8(q['[Content_Types].xml']!)).not.toMatch(/printerSettings/);
+    expect(strFromU8(q['xl/worksheets/_rels/sheet1.xml.rels']!)).not.toMatch(/rIdPs/);
+    const sheet = strFromU8(q['xl/worksheets/sheet1.xml']!);
+    expect(sheet).toMatch(/<pageSetup[^>]*orientation="landscape"/); // the page setup itself stays
+    expect(sheet).not.toMatch(/rIdPs/);
+    assertOpens(out, 'xlsx');
+  });
+
+  it('a keyword in the printer name is a high-confidence finding and the raw check sees it', async () => {
+    const compiled = compileRules(ctx.rules);
+    const input = withPrinterSettings('Confidential-Print');
+    expect(rawScan('xlsx', input, compiled).some((h) => h.where.endsWith('printerSettings1.bin'))).toBe(true);
+    const { scan, out } = await cleanAll(xlsxHandler, input);
+    expect(scan.findings.find((x) => x.id === 'printerSettings#identity')?.confidence).toBe('high');
+    expect(rawScan('xlsx', out, compiled).filter((h) => /printerSettings/.test(h.where))).toEqual([]);
+  });
+
+  it('offers, without selecting, a Mac printer settings plist that names no printer', async () => {
+    const { findings } = await pptxHandler.scan(load('sample.pptx'), ctx);
+    const f = findings.find((x) => x.id === 'printerSettings#identity')!;
+    expect([f.matchText, f.defaultSelected, f.confidence]).toEqual(['印表機設定', false, 'low']);
+  });
+
+  it('reads the device name from a DEVMODE only', async () => {
+    const { devmodePrinterName } = await import('../src/formats/ooxml/printer');
+    expect(devmodePrinterName(devmode('HP LaserJet'))).toBe('HP LaserJet');
+    expect(devmodePrinterName(strToU8('<?xml version="1.0"?><plist></plist>'.padEnd(200, ' ')))).toBe('');
+    expect(devmodePrinterName(new Uint8Array(10))).toBe('');
+  });
+});
+
 describe('xlsx sheet-level custom properties', () => {
   it('finds labels and keywords in the binary values and removes only those properties', async () => {
     const input = withSheetCustomProperties([
