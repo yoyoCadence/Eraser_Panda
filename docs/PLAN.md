@@ -78,6 +78,7 @@ interface FormatHandler {
 | v1.14 | 整頁相似區域搜尋 | 搜尋不同位置和尺寸的圖案，供使用者確認 | ✅ |
 | v1.15 | OpenDocument | `.odt` / `.ods` / `.odp`（含範本）的字眼、浮水印、metadata 與身分資訊 | ✅ |
 | v1.15.1 | OpenDocument Logo | 頁首頁尾、母片與重複出現的圖片，以及符合 Logo 樣本的圖片 | ✅ |
+| v1.15.2 | Excel 工作表自訂屬性 | 工作表層級 `customPr` 的二進位值：分級名稱與字眼 | ✅ |
 
 每個里程碑的細項與完成紀錄寫在下方「進度日誌」。
 
@@ -107,7 +108,7 @@ interface FormatHandler {
 - [x] `handler.ts`：**內嵌 Office 檔遞迴處理**（例如 PPT 圖表內嵌的 xlsx）；巨集 / OLE 內嵌物件 / Strict OOXML 警告
 - [x] `core/segments.ts` 加入 `tidyRange()`：刪除後整理空白、分隔符號、括號、中文標點（`Restricted | Internal Use Only | Page 1` → `Page 1`）
 - [x] 樣本產生器 `scripts/make_fixtures.py`（`npm run fixtures`）+ 測試：穩定 ID、清理後殘留 0、未選取時 bytes 完全相同、例外保留、python-docx/openpyxl/python-pptx 可開啟；另以 LibreOffice 轉 PDF 人工確認可開且標籤消失
-- 已知缺口（之後處理）：Excel 工作表層級 customPr（二進位）、Word 欄位代碼 `instrText` 內的字串、註解作者 / people.xml 身分資訊、MIP 內容標記圖形（MSIPCMContentMarking）目前只刪文字不刪圖形、超大 xlsx 的 DOM 記憶體用量
+- 已知缺口（之後處理）：~~Excel 工作表層級 customPr（二進位）~~（v1.15.2）、Word 欄位代碼 `instrText` 內的字串、註解作者 / people.xml 身分資訊、MIP 內容標記圖形（MSIPCMContentMarking）目前只刪文字不刪圖形、超大 xlsx 的 DOM 記憶體用量
 
 ### M3 UI v1（Office + 純文字可用）
 - [x] 首頁：拖曳區 + 四步驟說明 + 責任聲明；工作區：左側檔案清單（狀態 / 發現數 / 移除）、右側發現面板
@@ -376,9 +377,15 @@ PR #19（另一個 agent）＋審查修正。
 - 清除時移除每一處 `draw:frame`；`Pictures/` 裡的圖檔只在沒有其他地方（例如背景填滿樣式）引用時才刪除，並同步更新 manifest。內嵌物件的預覽圖不列為 Logo。
 - 移除 v1.15.0「ODF 圖片尚未支援 Logo 比對」的提示。
 
+### v1.15.2 Excel 工作表層級自訂屬性
+
+- 工作表的 `<customProperties>`（VBA `Worksheet.CustomProperties`、部分分級外掛使用）把值存在 `xl/customProperty*.bin` 二進位檔，Excel 介面看不到。現在會讀出這些值（UTF-8，否則 UTF-16LE）：名稱像分級屬性（例如 `ClassificationLevel`）列為標籤，名稱或值含字眼列為屬性。
+- 刪除時移除該 `customPr`、對應關聯與二進位檔；全部移除時連同空的 `<customProperties>` 一起移除（XML 結構要求至少一項）。工作表仍不整份解析，只解析這一小段。
+- 位元組驗證也讀 `customProperty*.bin` 的文字（UTF-16LE 與 UTF-8）。
+
 ## 4. 後續可做（Backlog，依價值排序）
 1. 以使用者真實文件回饋調整預設字庫與 Logo 啟發式（誤判 / 漏判案例 → 加入 fixtures）
-2. Excel 工作表層級 customPr（二進位）；~~MIP 內容標記圖形整個移除~~（v1.8 完成，待真實檔案確認命名）
+2. ~~Excel 工作表層級 customPr（二進位）~~（v1.15.2 完成，待真實檔案確認編碼）；~~MIP 內容標記圖形整個移除~~（v1.8 完成，待真實檔案確認命名）
 3. EMF / WMF 解析以支援向量 Logo 雜湊比對
 4. ~~PDF 表單欄位值（AcroForm `/V`）、Tagged PDF 結構樹中的 `/Alt` `/ActualText`~~（v1.1 完成）
 5. ~~ODF（.odt / .ods / .odp）~~（v1.15 完成，圖片 Logo 於 v1.15.1 完成）

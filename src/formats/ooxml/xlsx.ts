@@ -123,7 +123,7 @@ export function workbookPath(pkg: OoxmlPackage): string | undefined {
   return pkg.rels('').find((r) => r.type === REL_DOC)?.target ?? (pkg.has('xl/workbook.xml') ? 'xl/workbook.xml' : undefined);
 }
 
-function sheets(pkg: OoxmlPackage, wb: string): SheetInfo[] {
+export function sheets(pkg: OoxmlPackage, wb: string): SheetInfo[] {
   const doc = pkg.xml(wb);
   if (!doc) return [];
   const out: SheetInfo[] = [];

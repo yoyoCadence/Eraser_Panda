@@ -53,6 +53,8 @@ function zipChunks(bytes: Uint8Array): Array<{ where: string; text: string }> {
     }
     for (const [name, content] of Object.entries(entries)) {
       if (/\.(xml|rels|vml|txt)$/i.test(name)) out.push({ where: prefix + name, text: xmlText(strFromU8(content)) });
+      // Excel sheet-level custom property values: opaque binary parts, in practice UTF-16LE (or UTF-8) text
+      else if (/(^|\/)customProperty\d*\.bin$/i.test(name)) out.push({ where: prefix + name, text: `${new TextDecoder('utf-16le').decode(content.subarray(0, content.length & ~1))}\n${new TextDecoder('utf-8').decode(content)}` });
       else if (/\.(xlsx|docx|pptx|xlsm|docm|pptm)$/i.test(name) && depth < 3) walk(content, `${prefix}${name}!`, depth + 1);
     }
   };

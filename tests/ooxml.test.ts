@@ -2,7 +2,9 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { beforeAll, describe, expect, it } from 'vitest';
+import { compileRules } from '../src/core/matcher';
 import { DEFAULT_RULES } from '../src/core/rules';
+import { rawScan } from '../src/verify/raw';
 import type { FormatHandler, ScanContext } from '../src/core/types';
 import { docxHandler, pptxHandler, xlsxHandler } from '../src/formats/ooxml/handler';
 import { tokenizeFormula, tokenizeHeaderFooter } from '../src/formats/ooxml/xlsx';
@@ -466,6 +468,80 @@ describe('logos', () => {
     const photo = logoHash(pngDecode(new Uint8Array(readFileSync('tests/fixtures/photo.png')))!);
     const { findings } = await docxHandler.scan(load('sample.docx'), { ...ctx, logoHashes: [photo] });
     expect(findings.filter((f) => f.matchText === 'Logo（符合樣本）')).toHaveLength(1);
+  });
+});
+
+/** sample.xlsx with three sheet-level custom properties on the first sheet (values stored as UTF-16LE, as Excel does). */
+function withSheetCustomProperties(props: Array<[string, string]>): Uint8Array {
+  const p = parts(load('sample.xlsx'));
+  const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const utf16 = (t: string) => {
+    const b = new Uint8Array(t.length * 2);
+    for (let i = 0; i < t.length; i++) {
+      b[i * 2] = t.charCodeAt(i) & 0xff;
+      b[i * 2 + 1] = t.charCodeAt(i) >> 8;
+    }
+    return b;
+  };
+  let rels = strFromU8(p['xl/worksheets/_rels/sheet1.xml.rels']!);
+  let ct = strFromU8(p['[Content_Types].xml']!);
+  const items = props.map(([name, value], i) => {
+    p[`xl/customProperty${i + 1}.bin`] = utf16(value);
+    rels = rels.replace('</Relationships>', `<Relationship Type="${R}/customProperty" Target="/xl/customProperty${i + 1}.bin" Id="rIdCp${i + 1}"/></Relationships>`);
+    return `<customPr name="${name}" r:id="rIdCp${i + 1}"/>`;
+  });
+  ct = ct.replace('</Types>', '<Default Extension="bin" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.customProperty"/></Types>');
+  p['xl/worksheets/_rels/sheet1.xml.rels'] = strToU8(rels);
+  p['[Content_Types].xml'] = strToU8(ct);
+  p['xl/worksheets/sheet1.xml'] = strToU8(
+    strFromU8(p['xl/worksheets/sheet1.xml']!).replace('<drawing ', `<customProperties xmlns:r="${R}">${items.join('')}</customProperties><drawing `),
+  );
+  return zipSync(p);
+}
+
+describe('xlsx sheet-level custom properties', () => {
+  it('finds labels and keywords in the binary values and removes only those properties', async () => {
+    const input = withSheetCustomProperties([
+      ['ClassificationLevel', 'C2'],
+      ['Owner', 'Finance team'],
+      ['Note', 'Strictly Confidential draft'],
+    ]);
+    const scan = await xlsxHandler.scan(input, ctx);
+    const found = scan.findings.filter((f) => f.id.includes('#customPr:'));
+    expect(found.map((f) => [f.location, f.matchText])).toEqual([
+      ['label', 'ClassificationLevel = C2'],
+      ['property', 'Strictly Confidential'],
+    ]);
+    expect(found[0]!.where).toBe('Data・工作表自訂屬性「ClassificationLevel」');
+    const out = await xlsxHandler.apply(input, ctx, new Set(found.map((f) => f.id)));
+    const q = parts(out);
+    const sheet = strFromU8(q['xl/worksheets/sheet1.xml']!);
+    expect(sheet).toMatch(/<customProperties[^>]*><customPr name="Owner" r:id="rIdCp2"\/><\/customProperties>/);
+    expect(Object.keys(q).filter((k) => /customProperty/.test(k))).toEqual(['xl/customProperty2.bin']);
+    const rels = strFromU8(q['xl/worksheets/_rels/sheet1.xml.rels']!);
+    expect(rels).not.toMatch(/rIdCp1|rIdCp3/);
+    expect(rels).toMatch(/rIdCp2/);
+    expect((await xlsxHandler.scan(out, ctx)).findings.filter((f) => f.id.includes('#customPr:'))).toEqual([]);
+    assertOpens(out, 'xlsx');
+  });
+
+  it('drops the whole block when every property goes, and the raw check reads the binary values', async () => {
+    const compiled = compileRules(ctx.rules);
+    const input = withSheetCustomProperties([['Note', 'Internal Use Only']]);
+    expect(rawScan('xlsx', input, compiled).some((h) => h.where === 'xl/customProperty1.bin')).toBe(true);
+    const { out } = await cleanAll(xlsxHandler, input);
+    const sheet = strFromU8(parts(out)['xl/worksheets/sheet1.xml']!);
+    expect(sheet).not.toMatch(/customPr/);
+    expect(sheet).toMatch(/<drawing /);
+    expect(rawScan('xlsx', out, compiled).filter((h) => /customProperty/.test(h.where))).toEqual([]);
+    assertOpens(out, 'xlsx');
+  });
+
+  it('decodes UTF-16LE and UTF-8 values', async () => {
+    const { decodeCustomProperty } = await import('../src/formats/ooxml/customPr');
+    expect(decodeCustomProperty(new Uint8Array([0x43, 0, 0x32, 0]))).toBe('C2');
+    expect(decodeCustomProperty(strToU8('機密'))).toBe('機密');
+    expect(decodeCustomProperty(new Uint8Array([0x5f, 0x6a, 0xc6, 0x5b, 0, 0]))).toBe('機密');
   });
 });
 
