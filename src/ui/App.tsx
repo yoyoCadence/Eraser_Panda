@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { buildRules, loadSettings, saveSettings, type Settings } from '../core/settings';
 import { reportCsv, reportJson, TOOL } from '../core/report';
+import { dateStamp } from '../core/fileName';
 import type { Region, ScanContext } from '../core/types';
 import pandaMark from './assets/panda-mark.png';
 import { BusyOverlay, formatElapsed, type Busy } from './BusyOverlay';
@@ -216,7 +217,6 @@ export function App() {
   };
 
   const reports = docs.flatMap((d) => d.lastReport ? [d.lastReport] : []);
-  const stamp = () => new Date().toISOString().slice(0, 10).replace(/-/g, '');
 
   const active = docs.find((d) => d.key === activeKey) ?? null;
   const pendingWarnings = unreviewedWarnings(active);
@@ -320,10 +320,10 @@ export function App() {
               <div class="report-box">
                 <span class="muted small">處理報告（稽核紀錄，只含標籤字眼與位置）</span>
                 <div class="report-actions">
-                  <button type="button" onClick={() => download(`${TOOL}_report_${stamp()}.csv`, new TextEncoder().encode(reportCsv(reports)), 'text/csv')} data-testid="report-csv">
+                  <button type="button" onClick={() => download(`${TOOL}_report_${dateStamp()}.csv`, new TextEncoder().encode(reportCsv(reports)), 'text/csv')} data-testid="report-csv">
                     📄 CSV
                   </button>
-                  <button type="button" onClick={() => download(`${TOOL}_report_${stamp()}.json`, new TextEncoder().encode(reportJson(reports)), 'application/json')}>
+                  <button type="button" onClick={() => download(`${TOOL}_report_${dateStamp()}.json`, new TextEncoder().encode(reportJson(reports)), 'application/json')}>
                     🧾 JSON
                   </button>
                 </div>
