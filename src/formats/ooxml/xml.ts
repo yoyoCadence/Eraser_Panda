@@ -34,10 +34,10 @@ export function parseXml(text: string, path: string): Document {
 const DECL_RE = /^﻿?\s*(<\?xml[^>]*\?>)/;
 
 /** Serialize, keeping the original XML declaration (XMLSerializer drops it; Office expects it). */
-export function serializeXml(doc: Document, originalText: string): string {
+export function serializeXml(doc: Document, originalText: string, newline = '\r\n'): string {
   const body = new XMLSerializer().serializeToString(doc).replace(DECL_RE, '');
   const decl = DECL_RE.exec(originalText)?.[1] ?? '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
-  return `${decl}\r\n${body}`;
+  return `${decl}${newline}${body}`;
 }
 
 /** Elements in document order (live HTMLCollection → array snapshot). */

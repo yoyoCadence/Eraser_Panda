@@ -29,7 +29,7 @@ const GROUPS: Group[] = [
   { key: 'report', label: '僅提示（無法自動處理）', hint: '請在原始軟體中手動修改', test: (f) => !f.removable },
 ];
 
-const FORMAT_LABEL = { docx: 'Word', xlsx: 'Excel', pptx: 'PowerPoint', pdf: 'PDF', text: '純文字' } as const;
+const FORMAT_LABEL = { docx: 'Word', xlsx: 'Excel', pptx: 'PowerPoint', odt: 'OpenDocument 文字', ods: 'OpenDocument 試算表', odp: 'OpenDocument 簡報', pdf: 'PDF', text: '純文字' } as const;
 
 interface Props {
   doc: DocState;
@@ -255,7 +255,7 @@ export function FindingsPanel({ doc, onSelect, onRegions, exporting, onClean, on
           <h2>{doc.name}</h2>
           <span class="muted">
             {doc.format ? FORMAT_LABEL[doc.format] : ''}
-            {doc.result?.pageCount ? `・${doc.result.pageCount} ${doc.format === 'xlsx' ? '個工作表' : doc.format === 'pptx' ? '張投影片' : '頁'}` : ''}
+            {doc.result?.pageCount ? `・${doc.result.pageCount} ${doc.format === 'xlsx' || doc.format === 'ods' ? '個工作表' : doc.format === 'pptx' || doc.format === 'odp' ? '張投影片' : '頁'}` : ''}
             ・{findings.length} 項發現
           </span>
         </div>
