@@ -4,8 +4,8 @@ import type { Pixels } from './image';
  * Raster content of a Windows metafile (EMF / WMF).
  *
  * A logo pasted into Office is often stored as a metafile that only wraps a bitmap (EMR_STRETCHDIBITS,
- * META_STRETCHDIB …) or carries an EMF+ image with PNG / JPEG data. Drawing real vector metafiles is out of scope;
- * the largest bitmap found is enough to show a thumbnail and to compare against uploaded logo samples.
+ * META_STRETCHDIB …) or carries an EMF+ image with PNG / JPEG data. The largest bitmap found is enough to show a
+ * thumbnail and to compare against uploaded logo samples; metafiles without one are drawn by `metafileVector`.
  */
 export type MetafileRaster = { pixels: Pixels } | { bytes: Uint8Array; mime: 'image/png' | 'image/jpeg' };
 

@@ -1,5 +1,6 @@
 import type { Candidate } from '../../core/candidates';
 import { metafileRaster } from '../../core/metafile';
+import { metafileVector } from '../../core/metafileVector';
 import { dataUrl, logoHash, mimeOf, pngDecode, pngEncode, sameLogo, thumbnail, type Pixels } from '../../core/image';
 import type { LocationKind, ScanContext } from '../../core/types';
 import { OoxmlPackage } from './package';
@@ -76,9 +77,12 @@ export async function describeMedia(bytes: Uint8Array | undefined, path: string,
   const mime = mimeOf(path);
   if (!bytes || !mime) return {};
   if (mime === 'image/emf' || mime === 'image/wmf') {
-    // vector metafiles are not drawn; the bitmap a pasted logo usually is inside them is enough
+    // a pasted logo is usually a bitmap inside the metafile; otherwise draw its vector shapes
     const raster = metafileRaster(bytes);
-    if (!raster) return {};
+    if (!raster) {
+      const drawn = metafileVector(bytes);
+      return drawn ? { thumb: dataUrl(pngEncode(thumbnail(drawn)), 'image/png'), hash: logoHash(drawn) } : {};
+    }
     if ('pixels' in raster) return { thumb: dataUrl(pngEncode(thumbnail(raster.pixels)), 'image/png'), hash: logoHash(raster.pixels) };
     return describeMedia(raster.bytes, raster.mime === 'image/png' ? 'inner.png' : 'inner.jpg', ctx);
   }

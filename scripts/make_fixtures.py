@@ -330,6 +330,17 @@ def make_metafiles():
     for ext in ("emf", "wmf"):
         subprocess.run(["soffice", "--headless", "--convert-to", ext, "--outdir", tmp, os.path.join(tmp, "photo.png")], check=True, capture_output=True, timeout=180)
         shutil.copy(os.path.join(tmp, f"photo.{ext}"), os.path.join(OUT, f"photo.{ext}"))
+    # a pure vector logo (no bitmap inside): a red square, a yellow Bezier shape and a blue circle with a black outline
+    with open(os.path.join(tmp, "vector.svg"), "w") as f:
+        f.write(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="200" viewBox="0 0 400 200">'
+            '<rect x="10" y="10" width="180" height="180" fill="#d02020"/>'
+            '<circle cx="300" cy="100" r="80" fill="#2040c0" stroke="#000" stroke-width="8"/>'
+            '<path d="M30 170 C 80 40, 120 40, 170 170 Z" fill="#f0c000"/></svg>'
+        )
+    for ext in ("emf", "wmf"):
+        subprocess.run(["soffice", "--headless", "--convert-to", ext, "--outdir", tmp, os.path.join(tmp, "vector.svg")], check=True, capture_output=True, timeout=180)
+        shutil.copy(os.path.join(tmp, f"vector.{ext}"), os.path.join(OUT, f"vector.{ext}"))
     shutil.rmtree(tmp)
 
 
