@@ -77,6 +77,7 @@ interface FormatHandler {
 | v1.13 | PDF 框選效能與縮放 | 框角可直接拖曳，重用幾何和未變動區域的分析結果 | ✅ |
 | v1.14 | 整頁相似區域搜尋 | 搜尋不同位置和尺寸的圖案，供使用者確認 | ✅ |
 | v1.15 | OpenDocument | `.odt` / `.ods` / `.odp`（含範本）的字眼、浮水印、metadata 與身分資訊 | ✅ |
+| v1.15.1 | OpenDocument Logo | 頁首頁尾、母片與重複出現的圖片，以及符合 Logo 樣本的圖片 | ✅ |
 
 每個里程碑的細項與完成紀錄寫在下方「進度日誌」。
 
@@ -367,14 +368,20 @@ PR #19（另一個 agent）＋審查修正。
 - metadata：標題、主旨、關鍵字、描述、作者、上次修改者、列印者、公司、`MSIP_Label_*`（依 GUID 合併為一項）、分級自訂屬性、縮圖；註解與修訂作者改為「Author」。
 - 試算表的工作表名稱和公式只提示、不自動改；公式結果已命中時不重複列出。圖表內文字被改時，一併移除內嵌物件過時的預覽圖（`ObjectReplacements/`）及其參照。
 - 輸出時 `mimetype` 仍是第一個且不壓縮，未改動的 part 保留原位元組，`META-INF/manifest.xml` 與移除的 part 同步。位元組驗證不再把 XML 元素 / 屬性名稱（例如 `table:case-sensitive`）當成殘留。
-- 測試以 LibreOffice 將既有 OOXML fixtures 轉成 ODF（`scripts/make_fixtures.py`），清除後重掃與位元組驗證皆為 0，並用 LibreOffice 開啟輸出檔。圖片 Logo 比對尚未支援 ODF，會顯示提示。
+- 測試以 LibreOffice 將既有 OOXML fixtures 轉成 ODF（`scripts/make_fixtures.py`），清除後重掃與位元組驗證皆為 0，並用 LibreOffice 開啟輸出檔。
+
+### v1.15.1 OpenDocument 圖片 Logo
+
+- 與 Word / Excel / PowerPoint 相同的判斷：頁首頁尾的圖片、投影片母片上的圖片、在 2 張以上投影片或工作表重複出現的圖片，以及任何符合上傳 Logo 樣本的圖片。同一張圖（依內容比對）合併為一項，附縮圖。
+- 清除時移除每一處 `draw:frame`；`Pictures/` 裡的圖檔只在沒有其他地方（例如背景填滿樣式）引用時才刪除，並同步更新 manifest。內嵌物件的預覽圖不列為 Logo。
+- 移除 v1.15.0「ODF 圖片尚未支援 Logo 比對」的提示。
 
 ## 4. 後續可做（Backlog，依價值排序）
 1. 以使用者真實文件回饋調整預設字庫與 Logo 啟發式（誤判 / 漏判案例 → 加入 fixtures）
 2. Excel 工作表層級 customPr（二進位）；~~MIP 內容標記圖形整個移除~~（v1.8 完成，待真實檔案確認命名）
 3. EMF / WMF 解析以支援向量 Logo 雜湊比對
 4. ~~PDF 表單欄位值（AcroForm `/V`）、Tagged PDF 結構樹中的 `/Alt` `/ActualText`~~（v1.1 完成）
-5. ~~ODF（.odt / .ods / .odp）~~（v1.15 完成）。之後：ODF 圖片的 Logo 比對
+5. ~~ODF（.odt / .ods / .odp）~~（v1.15 完成，圖片 Logo 於 v1.15.1 完成）
 6. ~~OCR~~（v1.5 完成，v1.10 整合到單檔）。之後可把約 13 MB 的發行檔放在 GitHub Releases，降低 repo 體積成長。
 6a. ~~紅色印章偵測~~（v1.4）、~~藍色印章~~（v1.6）完成。之後：灰階 / 黑白掃描的印章只能靠框選（沒有顏色可依據）
 7. ~~框選區域：共用表單只在部分頁面被框選時複製一份~~（v1.7 完成）。之後：PowerPoint 以投影片版面渲染後支援框選
