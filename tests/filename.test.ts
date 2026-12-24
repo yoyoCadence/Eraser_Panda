@@ -1,6 +1,6 @@
 import { PDFDocument, PDFName } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
-import { cutName, outputFileName, scanFileName } from '../src/core/fileName';
+import { cutName, dateStamp, outputFileName, scanFileName } from '../src/core/fileName';
 import { DEFAULT_RULES } from '../src/core/rules';
 import { sanitizeSettings } from '../src/core/settings';
 import { pdfHandler } from '../src/formats/pdf/handler';
@@ -94,5 +94,13 @@ describe('PDF page thumbnails', () => {
     expect(unreviewedWarnings({ ...doc, reviewedWarnings: new Set(pending.map((f) => f.id)) })).toEqual([]);
     const reportOnly = { ...result, findings: result.findings.map((f) => ({ ...f, removable: false })) };
     expect(unreviewedWarnings({ ...doc, result: reportOnly })).toEqual([]);
+  });
+});
+
+describe('report file name date', () => {
+  it('uses the local calendar date, not the UTC one', () => {
+    // 07:30 on 25 Dec 2026 local time; in Taipei that is still 24 Dec in UTC
+    expect(dateStamp(new Date(2026, 11, 25, 7, 30))).toBe('20261225');
+    expect(dateStamp(new Date(2026, 0, 5, 0, 0))).toBe('20260105');
   });
 });

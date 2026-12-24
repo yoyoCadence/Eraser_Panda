@@ -89,3 +89,9 @@ export function outputFileName(name: string, findings: readonly Finding[], remov
 export function sanitizeSuffix(s: string): string {
   return s.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '').slice(0, 40);
 }
+
+/** YYYYMMDD in the user's own time zone, for report file names (toISOString would give the UTC date). */
+export function dateStamp(now = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}`;
+}
