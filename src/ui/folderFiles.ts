@@ -1,5 +1,5 @@
 /** File types the tool can process (by extension) — used when walking folders. */
-export const SUPPORTED_EXT = /\.(pdf|docx|docm|dotx|dotm|xlsx|xlsm|xltx|xltm|pptx|pptm|potx|potm|txt|csv|tsv|md)$/i;
+export const SUPPORTED_EXT = /\.(pdf|docx|docm|dotx|dotm|xlsx|xlsm|xltx|xltm|pptx|pptm|potx|potm|odt|ods|odp|ott|ots|otp|txt|csv|tsv|md)$/i;
 
 /**
  * Files to skip when they come from a folder: Office lock files (~$report.docx, a few bytes of owner name),

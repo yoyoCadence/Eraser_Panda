@@ -53,14 +53,17 @@ export function detectFormat(name: string, bytes: Uint8Array): DetectResult {
   }
 
   if (startsWith(bytes, ZIP_MAGIC)) {
-    const fmt = sniffOoxml(bytes);
+    const fmt = sniffOoxml(bytes) ?? sniffOdf(bytes);
+    if (fmt === 'encrypted-odf') {
+      return { ok: false, reason: 'encrypted-office', message: '此 OpenDocument 檔案已加密（設有密碼）。本工具無法、也不應解密。請先在 LibreOffice 中移除密碼後再試。' };
+    }
     if (fmt) return { ok: true, format: fmt };
-    return { ok: false, reason: 'unsupported', message: '這是 ZIP 檔，但不是可處理的 Word / Excel / PowerPoint 文件。' };
+    return { ok: false, reason: 'unsupported', message: '這是 ZIP 檔，但不是可處理的 Word / Excel / PowerPoint / OpenDocument 文件。' };
   }
 
   if (TEXT_EXT.has(ext)) return { ok: true, format: 'text' };
 
-  return { ok: false, reason: 'unsupported', message: `不支援的檔案類型（.${ext || '無副檔名'}）。支援：PDF、DOCX、XLSX、PPTX、TXT、CSV、MD。` };
+  return { ok: false, reason: 'unsupported', message: `不支援的檔案類型（.${ext || '無副檔名'}）。支援：PDF、DOCX、XLSX、PPTX、ODT、ODS、ODP、TXT、CSV、MD。` };
 }
 
 function sniffOoxml(bytes: Uint8Array): FormatId | null {
@@ -77,6 +80,22 @@ function sniffOoxml(bytes: Uint8Array): FormatId | null {
   if (xml.includes('spreadsheetml.sheet.main') || xml.includes('spreadsheetml.template.main') || xml.includes('ms-excel.sheet.macroEnabled') || xml.includes('ms-excel.template.macroEnabled')) return 'xlsx';
   if (xml.includes('presentationml.presentation.main') || xml.includes('presentationml.slideshow.main') || xml.includes('presentationml.template.main') || xml.includes('ms-powerpoint.presentation.macroEnabled') || xml.includes('ms-powerpoint.slideshow.macroEnabled')) return 'pptx';
   return null;
+}
+
+/** OpenDocument: the `mimetype` entry names the kind; an encrypted package lists encryption data in its manifest. */
+function sniffOdf(bytes: Uint8Array): 'odt' | 'ods' | 'odp' | 'encrypted-odf' | null {
+  let entries: Record<string, Uint8Array>;
+  try {
+    entries = unzipSync(bytes, { filter: (f) => f.name === 'mimetype' || f.name === 'META-INF/manifest.xml' });
+  } catch {
+    return null;
+  }
+  const mime = entries['mimetype'] ? new TextDecoder().decode(entries['mimetype']).trim() : '';
+  const m = /^application\/vnd\.oasis\.opendocument\.(text|spreadsheet|presentation)(-template)?$/.exec(mime);
+  if (!m) return null;
+  const manifest = entries['META-INF/manifest.xml'] ? new TextDecoder().decode(entries['META-INF/manifest.xml']) : '';
+  if (/encryption-data/.test(manifest)) return 'encrypted-odf';
+  return m[1] === 'text' ? 'odt' : m[1] === 'spreadsheet' ? 'ods' : 'odp';
 }
 
 function containsUtf16(bytes: Uint8Array, s: string): boolean {

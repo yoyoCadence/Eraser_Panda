@@ -319,6 +319,24 @@ def make_libreoffice_variants():
     shutil.rmtree(tmp)
 
 
+def make_odf_variants():
+    """The same documents saved as OpenDocument by LibreOffice (.odt / .ods / .odp): headers and footers in
+    styles.xml, a text watermark shape, comments, slide notes, a chart object with its rendered replacement picture,
+    and the MSIP / custom properties carried over into meta.xml."""
+    import shutil
+    import subprocess
+    import tempfile
+
+    tmp = tempfile.mkdtemp()
+    for src_ext, ext in (("docx", "odt"), ("xlsx", "ods"), ("pptx", "odp")):
+        src = os.path.join(tmp, f"src.{src_ext}")
+        shutil.copy(os.path.join(OUT, f"sample.{src_ext}"), src)
+        outdir = os.path.join(tmp, ext)
+        subprocess.run(["soffice", "--headless", "--convert-to", ext, "--outdir", outdir, src], check=True, capture_output=True, timeout=180)
+        shutil.copy(os.path.join(outdir, f"src.{ext}"), os.path.join(OUT, f"sample.{ext}"))
+    shutil.rmtree(tmp)
+
+
 if __name__ == "__main__":
     make_images()
     make_docx()
@@ -326,4 +344,5 @@ if __name__ == "__main__":
     make_pptx()
     make_table_xlsx()
     make_libreoffice_variants()
+    make_odf_variants()
     print("fixtures written to", os.path.abspath(OUT))

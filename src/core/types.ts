@@ -7,7 +7,7 @@
  * selected by the user.
  */
 
-export type FormatId = 'docx' | 'xlsx' | 'pptx' | 'pdf' | 'text';
+export type FormatId = 'docx' | 'xlsx' | 'pptx' | 'odt' | 'ods' | 'odp' | 'pdf' | 'text';
 
 /** What was found. */
 export type FindingKind =

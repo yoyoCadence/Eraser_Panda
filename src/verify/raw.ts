@@ -60,9 +60,15 @@ function zipChunks(bytes: Uint8Array): Array<{ where: string; text: string }> {
   return out;
 }
 
-/** Decode XML entities and keep attribute values, so `string="CONFIDENTIAL"` and `&#26426;&#23494;` are both seen. */
-function xmlText(xml: string): string {
+/**
+ * Text and attribute values of an XML part, entities decoded, so `string="CONFIDENTIAL"` and `&#26426;&#23494;` are
+ * both seen. Element and attribute *names* are markup, not content: ODF's `table:case-sensitive="false"` is not a
+ * leftover "sensitive" label.
+ */
+export function xmlText(xml: string): string {
   return xml
+    .replace(/<!--[\s\S]*?-->/g, (c) => ` ${c.slice(4, -3)} `)
+    .replace(/<(?:[^>"']|"[^"]*"|'[^']*')*>/g, (tag) => ` ${Array.from(tag.matchAll(/=\s*(?:"([^"]*)"|'([^']*)')/g), (m) => m[1] ?? m[2]).join(' ')} `)
     .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
     .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
     .replace(/&quot;/g, '"')

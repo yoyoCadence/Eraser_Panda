@@ -78,7 +78,7 @@ export function DropZone({ onFiles, onSkipped, compact }: Props) {
       >
         <img class="dz-icon" src={pandaMark} alt="" />
         <span class="dz-title">{compact ? '加入更多檔案' : '把文件拖曳到這裡'}</span>
-        {!compact && <span class="dz-sub">或點擊選擇檔案・也可以拖曳整個資料夾・支援 PDF、Word、Excel、PowerPoint、TXT/CSV</span>}
+        {!compact && <span class="dz-sub">或點擊選擇檔案・也可以拖曳整個資料夾・支援 PDF、Word、Excel、PowerPoint、OpenDocument、TXT/CSV</span>}
       </button>
       {!compact && (
         <button type="button" class="link folder-link" onClick={() => folderInput.current?.click()} data-testid="pick-folder">
@@ -106,7 +106,7 @@ export function DropZone({ onFiles, onSkipped, compact }: Props) {
         type="file"
         multiple
         hidden
-        accept=".pdf,.docx,.docm,.xlsx,.xlsm,.pptx,.pptm,.txt,.csv,.tsv,.md"
+        accept=".pdf,.docx,.docm,.xlsx,.xlsm,.pptx,.pptm,.odt,.ods,.odp,.ott,.ots,.otp,.txt,.csv,.tsv,.md"
         data-testid="file-input"
         onChange={(e) => {
           const el = e.currentTarget;
