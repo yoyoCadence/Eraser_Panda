@@ -81,6 +81,7 @@ interface FormatHandler {
 | v1.15.2 | Excel 工作表自訂屬性 | 工作表層級 `customPr` 的二進位值：分級名稱與字眼 | ✅ |
 | v1.15.3 | EMF / WMF Logo | 讀出中繼檔裡的點陣圖，產生縮圖並與 Logo 樣本比對 | ✅ |
 | v1.15.4 | OpenDocument 舊版本與印表機 | 「檔案 → 版本」存的舊版本、印表機名稱、數位簽章提示 | ✅ |
+| v1.15.5 | Office 列印設定 | `printerSettings*.bin` 裡的印表機名稱列為身分資訊並可清除 | ✅ |
 
 每個里程碑的細項與完成紀錄寫在下方「進度日誌」。
 
@@ -396,6 +397,12 @@ PR #19（另一個 agent）＋審查修正。
 - LibreOffice「檔案 → 版本」會把每個舊版本的完整文件存在 `Versions/` 裡，清除目前內容後標籤仍留在舊版本。現在列為一項（預設勾選），刪除全部舊版本與 `VersionList.xml`，manifest 同步更新；位元組驗證也會解開 `Versions/` 裡的文件檢查。
 - `settings.xml` 的印表機名稱（常含伺服器、部門名稱）列為身分資訊，連同含名稱的 `PrinterSetup` 一起刪除；LibreOffice 預設的「Generic Printer」不列出。其他設定值含字眼時只提示。
 - 文件有數位簽章時提示清除後簽章會失效。
+
+### v1.15.5 Office 列印設定裡的印表機名稱
+
+- Windows 版 Excel / Word / PowerPoint 會把最後使用的印表機設定（DEVMODE）存成 `printerSettings*.bin`，開頭就是印表機名稱，常含伺服器、辦公室或部門名稱。現在讀出名稱列為身分資訊（預設勾選）；名稱含字眼時為高信心。Mac 版存的 plist 沒有名稱時只列出、不預設勾選。
+- 清除時刪除所有列印設定檔、關聯與 content type，並移除指向它們的 `r:id`（工作表 `<pageSetup>` 以片段編輯、不整份解析；Word 的 `<w:printerSettings>` 整個移除）。版面設定本身保留。
+- 位元組驗證也讀 `printerSettings*.bin` 的文字。
 
 ## 4. 後續可做（Backlog，依價值排序）
 1. 以使用者真實文件回饋調整預設字庫與 Logo 啟發式（誤判 / 漏判案例 → 加入 fixtures）
