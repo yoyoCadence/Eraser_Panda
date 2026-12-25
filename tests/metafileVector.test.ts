@@ -89,6 +89,54 @@ describe('vector metafiles', () => {
     expect(at(draw(2, false), 0.5, 0.5)).toEqual([255, 255, 255]);
   });
 
+  it('keeps drawing after a clip path', () => {
+    const p = metafileVector(
+      emf([
+        select(NULL_PEN),
+        [59, []], // BEGINPATH
+        rect(0, 0, 100, 100),
+        [60, []], // ENDPATH
+        [67, [5]], // SELECTCLIPPATH
+        brush(1, RED),
+        select(1),
+        rect(0, 0, 100, 100),
+      ]),
+      32,
+    )!;
+    expect(at(p, 0.5, 0.5)).toEqual([255, 0, 0]);
+  });
+
+  it('fills a path closed by ENDPATH', () => {
+    const p = metafileVector(emf([select(NULL_PEN), brush(1, BLUE), select(1), [59, []], rect(0, 0, 50, 50), [60, []], [62, [0, 0, 0, 0]]]), 32)!;
+    expect(at(p, 0.5, 0.5)).toEqual([0, 0, 255]);
+  });
+
+  it('a POLYLINE does not move the current position', () => {
+    // MOVETO(0,0), POLYLINE (100,100)-(100,0), LINETO(0,100): GDI draws (0,0)-(0,100), not a diagonal
+    const pen = [38, [1, 0, 10, 0, 0]] as [number, number[]]; // a 10-unit black pen
+    const p = metafileVector(emf([pen, select(1), [27, [0, 0]], [4, [0, 0, 0, 0, 2, 100, 100, 100, 0]], [54, [0, 100]]]), 50)!;
+    expect(at(p, 0.5, 0.5)).toEqual([255, 255, 255]);
+  });
+
+  it('draws pattern brushes as grey', () => {
+    const p = metafileVector(emf([select(NULL_PEN), [94, [1, 0, 0, 0, 0, 0]], select(1), rect(0, 0, 10, 10)]), 16)!;
+    expect(at(p, 0.5, 0.5)).toEqual([128, 128, 128]);
+  });
+
+  it('survives a truncated record and a broken transform', () => {
+    // a brush record cut short at the end of the file
+    const bytes = emf([select(NULL_PEN), brush(1, RED), select(1), rect(0, 0, 10, 10)]);
+    const cut = new Uint8Array(bytes.length + 8);
+    cut.set(bytes.subarray(0, bytes.length - 20));
+    const v = new DataView(cut.buffer);
+    v.setUint32(bytes.length - 20, 39, true);
+    v.setUint32(bytes.length - 16, 8, true);
+    expect(() => metafileVector(cut)).not.toThrow();
+    // a NaN transform only loses the shapes drawn with it
+    const nan = metafileVector(emf([select(NULL_PEN), brush(1, RED), select(1), rect(0, 0, 10, 10), [35, [f32(NaN), 0, 0, f32(NaN), 0, 0]], rect(0, 0, 5, 5)]), 16)!;
+    expect(at(nan, 0.5, 0.5)).toEqual([255, 0, 0]);
+  });
+
   it('returns nothing for an empty or all-white drawing', () => {
     expect(metafileVector(emf([]))).toBeNull();
     expect(metafileVector(emf([select(NULL_PEN), rect(0, 0, 10, 10)]))).toBeNull(); // default brush is white

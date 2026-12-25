@@ -13,9 +13,13 @@ import type { Pixels } from './image';
  */
 export function metafileVector(bytes: Uint8Array, size = 256): Pixels | null {
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const ops = isEmf(bytes, dv) ? parseEmf(bytes, dv) : parseWmf(bytes, dv);
-  if (!ops || !ops.length) return null;
-  return render(ops, size);
+  try {
+    const ops = isEmf(bytes, dv) ? parseEmf(bytes, dv) : parseWmf(bytes, dv);
+    if (!ops || !ops.length) return null;
+    return render(ops, size);
+  } catch {
+    return null; // a damaged metafile only loses its thumbnail
+  }
 }
 
 type Pt = [number, number];
@@ -26,7 +30,9 @@ type Brush = { color: Rgb | null };
 type Pen = { color: Rgb | null; width: number };
 type Obj = { brush: Brush } | { pen: Pen } | { other: true };
 
-const MAX_POINTS = 500_000;
+const MAX_POINTS = 200_000;
+/** Stroke pieces drawn per op: longer outlines are thinned out (a thumbnail cannot show more detail anyway). */
+const MAX_STROKE_PIECES = 20_000;
 const BEZIER_STEPS = 16;
 const ELLIPSE_STEPS = 48;
 
@@ -56,6 +62,8 @@ class Builder {
   dc = new Dc();
   stack: Dc[] = [];
   path: Figure[] | null = null;
+  /** A path closed by ENDPATH, waiting for FILLPATH / STROKEPATH; drawing calls after ENDPATH draw normally. */
+  ended: Figure[] | null = null;
   /** Logical start of the path's current figure, where CLOSEFIGURE leaves the current position. */
   start: Pt = [0, 0];
   /** WMF has no window / viewport mapping modes in practice: only the sign of the window extent matters. */
@@ -86,14 +94,23 @@ class Builder {
   }
 
   add(op: Op) {
-    for (const f of op.figs) this.points += f.pts.length;
-    if (this.points <= MAX_POINTS) this.ops.push(op);
+    // a NaN or infinite coordinate (a broken transform) would spoil the bounding box of the whole drawing
+    const figs = op.figs.map((f) => ({ ...f, pts: f.pts.filter(([x, y]) => Number.isFinite(x) && Number.isFinite(y)) })).filter((f) => f.pts.length >= 2);
+    if (!figs.length || (op.kind === 'stroke' && !Number.isFinite(op.width))) return;
+    for (const f of figs) this.points += f.pts.length;
+    if (this.points <= MAX_POINTS) this.ops.push({ ...op, figs });
+  }
+
+  /** Add figures to the open path, counting their points toward the limit. */
+  toPath(figs: Figure[]) {
+    for (const f of figs) this.points += f.pts.length;
+    if (this.points <= MAX_POINTS) this.path!.push(...figs);
   }
 
   /** A closed shape: fill with the brush, outline with the pen (or add it to the open path). */
   shape(figs: Figure[]) {
     if (this.path) {
-      this.path.push(...figs);
+      this.toPath(figs);
       return;
     }
     if (this.dc.brush.color) this.add({ kind: 'fill', figs, rule: this.dc.rule, color: this.dc.brush.color });
@@ -102,7 +119,7 @@ class Builder {
 
   outline(figs: Figure[]) {
     if (this.path) {
-      this.path.push(...figs);
+      this.toPath(figs);
       return;
     }
     if (this.dc.pen.color) this.add({ kind: 'stroke', figs, width: this.length(this.dc.pen.width), color: this.dc.pen.color });
@@ -113,8 +130,8 @@ class Builder {
   }
 
   polyline(pts: Pt[]) {
+    // POLYLINE and POLYBEZIER leave the current position alone; only the …TO records move it
     if (pts.length >= 2) this.outline([{ pts: pts.map(([x, y]) => this.map(x, y)), closed: false }]);
-    if (pts.length) this.dc.cur = pts[pts.length - 1]!;
   }
 
   rect(l: number, t: number, r: number, b: number) {
@@ -149,11 +166,13 @@ class Builder {
         fig = { pts: [this.map(...this.dc.cur)], closed: false };
         this.path.push(fig);
       }
-      for (const [x, y] of pts) fig.pts.push(this.map(x, y));
+      if (this.points + pts.length <= MAX_POINTS) for (const [x, y] of pts) fig.pts.push(this.map(x, y));
+      this.points += pts.length;
       this.dc.cur = pts[pts.length - 1]!;
       return;
     }
     this.polyline([this.dc.cur, ...pts]);
+    this.dc.cur = pts[pts.length - 1]!;
   }
 
   moveTo(x: number, y: number) {
@@ -164,6 +183,18 @@ class Builder {
 
   beginPath() {
     this.path = [];
+    this.ended = null;
+  }
+
+  endPath() {
+    this.ended = this.path;
+    this.path = null;
+  }
+
+  /** ABORTPATH, SELECTCLIPPATH: the path is dropped (clipping is not drawn). */
+  dropPath() {
+    this.path = null;
+    this.ended = null;
   }
 
   closeFigure() {
@@ -175,8 +206,9 @@ class Builder {
   }
 
   usePath(fill: boolean, stroke: boolean) {
-    const figs = (this.path ?? []).filter((f) => f.pts.length >= 2);
+    const figs = (this.path ?? this.ended ?? []).filter((f) => f.pts.length >= 2);
     this.path = null;
+    this.ended = null;
     if (!figs.length) return;
     if (fill && this.dc.brush.color) this.add({ kind: 'fill', figs, rule: this.dc.rule, color: this.dc.brush.color });
     if (stroke && this.dc.pen.color) this.add({ kind: 'stroke', figs, width: this.length(this.dc.pen.width), color: this.dc.pen.color });
@@ -214,7 +246,8 @@ function bezier(start: Pt, rest: Pt[]): Pt[] {
   return out;
 }
 
-const colorref = (dv: DataView, at: number): Rgb => [dv.getUint8(at), dv.getUint8(at + 1), dv.getUint8(at + 2)];
+/** A COLORREF (red, green, blue bytes); null when the record is too short to hold it. */
+const colorref = (dv: DataView, at: number, end: number): Rgb | null => (at + 3 <= end ? [dv.getUint8(at), dv.getUint8(at + 1), dv.getUint8(at + 2)] : null);
 
 function isEmf(bytes: Uint8Array, dv: DataView): boolean {
   return bytes.length >= 88 && dv.getUint32(0, true) === 1 && dv.getUint32(40, true) === 0x464d4520; // ' EMF'
@@ -365,12 +398,12 @@ function parseEmf(bytes: Uint8Array, dv: DataView): Op[] {
       case 38: {
         // CREATEPEN
         const style = u32(12) & 0xf;
-        objects.set(u32(8), { pen: { color: style === 5 ? null : colorref(dv, off + 24), width: i32(16) } });
+        objects.set(u32(8), { pen: { color: style === 5 ? null : colorref(dv, off + 24, off + size), width: i32(16) } });
         break;
       }
       case 39: {
         // CREATEBRUSHINDIRECT (hatched brushes are drawn solid)
-        objects.set(u32(8), { brush: { color: u32(12) === 1 ? null : colorref(dv, off + 16) } });
+        objects.set(u32(8), { brush: { color: u32(12) === 1 ? null : colorref(dv, off + 16, off + size) } });
         break;
       }
       case 40: // DELETEOBJECT
@@ -389,6 +422,16 @@ function parseEmf(bytes: Uint8Array, dv: DataView): Op[] {
       case 59: // BEGINPATH
         b.beginPath();
         break;
+      case 60: // ENDPATH
+        b.endPath();
+        break;
+      case 67: // SELECTCLIPPATH
+        b.dropPath();
+        break;
+      case 93: // CREATEMONOBRUSH
+      case 94: // CREATEDIBPATTERNBRUSHPT: drawn as grey, as in WMF
+        objects.set(u32(8), { brush: { color: [128, 128, 128] } });
+        break;
       case 61: // CLOSEFIGURE
         b.closeFigure();
         break;
@@ -402,17 +445,17 @@ function parseEmf(bytes: Uint8Array, dv: DataView): Op[] {
         b.usePath(false, true);
         break;
       case 68: // ABORTPATH
-        b.path = null;
+        b.dropPath();
         break;
       case 95: {
         // EXTCREATEPEN: LogPenEx at 28 (style, width, brush style, color)
         const style = u32(28) & 0xf;
         const brushStyle = u32(36);
-        objects.set(u32(8), { pen: { color: style === 5 || brushStyle === 1 ? null : colorref(dv, off + 40), width: u32(28) & 0x10000 ? u32(32) : 0 } });
+        objects.set(u32(8), { pen: { color: style === 5 || brushStyle === 1 ? null : colorref(dv, off + 40, off + size), width: u32(28) & 0x10000 ? u32(32) : 0 } });
         break;
       }
       default:
-        // 60 ENDPATH and everything else (text, clipping, bitmaps, EMF+ comments) is not drawn
+        // everything else (text, clipping, bitmaps, EMF+ comments) is not drawn
         break;
     }
     if (type === 14) break; // EOF
@@ -478,10 +521,10 @@ function parseWmf(bytes: Uint8Array, dv: DataView): Op[] | null {
         objects[u16(0)] = undefined;
         break;
       case 0x02fc: // CREATEBRUSHINDIRECT: style, color, hatch
-        store({ brush: { color: u16(0) === 1 ? null : colorref(dv, off + 8) } });
+        store({ brush: { color: u16(0) === 1 ? null : colorref(dv, off + 8, off + size) } });
         break;
       case 0x02fa: // CREATEPENINDIRECT: style, width (x, y), color
-        store({ pen: { color: (u16(0) & 0xf) === 5 ? null : colorref(dv, off + 12), width: s16(1) } });
+        store({ pen: { color: (u16(0) & 0xf) === 5 ? null : colorref(dv, off + 12, off + size), width: s16(1) } });
         break;
       case 0x0142: // DIBCREATEPATTERNBRUSH: drawn as grey
         store({ brush: { color: [128, 128, 128] } });
@@ -563,17 +606,22 @@ function render(ops: Op[], size: number): Pixels | null {
     } else {
       const hw = Math.max(0.5, (op.width * s) / 2);
       const quads: Pt[][] = [];
+      const total = op.figs.reduce((n, f) => n + f.pts.length, 0);
+      const step = Math.ceil(total / MAX_STROKE_PIECES);
       for (const f of op.figs) {
-        const p = f.pts.map(toPx);
+        let p = f.pts.map(toPx);
         if (f.closed) p.push(p[0]!);
+        if (step > 1) p = p.filter((_, i) => i % step === 0 || i === p.length - 1);
         for (let i = 0; i + 1 < p.length; i++) quads.push(segment(p[i]!, p[i + 1]!, hw));
-        for (const [x, y] of p)
-          quads.push([
-            [x - hw, y - hw],
-            [x + hw, y - hw],
-            [x + hw, y + hw],
-            [x - hw, y + hw],
-          ]);
+        // square joins fill the gaps between segments; skipped on very long outlines
+        if (step === 1)
+          for (const [x, y] of p)
+            quads.push([
+              [x - hw, y - hw],
+              [x + hw, y - hw],
+              [x + hw, y + hw],
+              [x - hw, y + hw],
+            ]);
       }
       // each piece filled on its own so overlapping pieces never cancel out
       for (const q of quads) fill(data, w, h, [q], 'nonzero', op.color);

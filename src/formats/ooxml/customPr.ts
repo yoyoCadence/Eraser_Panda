@@ -4,30 +4,40 @@ import { CLASSIFICATION_NAME_RE } from './metadata';
 import type { OoxmlPackage } from './package';
 import { sheets, workbookPath } from './xlsx';
 
-/** `<customPr name="…" r:id="…"/>` inside a worksheet's `<customProperties>` block. */
+/** The `<customProperties>` block of a worksheet; its `<customPr>` items are read from the parsed fragment. */
 const BLOCK_RE = /<customProperties\b[^>]*>[\s\S]*?<\/customProperties>/;
-const ITEM_RE = /<customPr\b[^>]*?\/>/g;
 const R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+const PLAUSIBLE = /^[\p{L}\p{M}\p{N}\p{P}\p{S}\p{Zs}\t\r\n]*$/u;
+
+/** Both readings of a value part: UTF-16LE (what Excel writes) and UTF-8, each when the bytes allow it. */
+export function customPropertyReadings(bytes: Uint8Array): { utf16?: string; utf8?: string } {
+  const out: { utf16?: string; utf8?: string } = {};
+  if (bytes.length % 2 === 0 || bytes[bytes.length - 1] === 0) {
+    const t = new TextDecoder('utf-16le', { fatal: true });
+    try {
+      const v = t.decode(bytes.subarray(0, bytes.length & ~1)).replace(/\u0000+$/, '');
+      if (PLAUSIBLE.test(v)) out.utf16 = v;
+    } catch {
+      // unpaired surrogate: not UTF-16
+    }
+  }
+  try {
+    const v = new TextDecoder('utf-8', { fatal: true }).decode(bytes).replace(/\u0000+$/, '');
+    if (!v.includes('\u0000')) out.utf8 = v;
+  } catch {
+    // not UTF-8
+  }
+  return out;
+}
 
 /**
  * The value of a sheet-level custom property is an opaque binary part (`xl/customProperty1.bin`). Excel and VBA's
- * `Worksheet.CustomProperties.Add` store the value as UTF-16LE text; fall back to UTF-8 for other producers.
+ * `Worksheet.CustomProperties.Add` store it as UTF-16LE, which is preferred whenever it reads as text: many CJK
+ * characters are also valid UTF-8 byte pairs (中 is 2D 4E, "-N"). Other producers' UTF-8 is the fallback.
  */
 export function decodeCustomProperty(bytes: Uint8Array): string {
-  let text: string | null = null;
-  try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-  } catch {
-    text = null;
-  }
-  // valid UTF-8 without NULs is UTF-8; UTF-16LE ASCII has a NUL in every other byte, UTF-16LE CJK is rarely valid UTF-8
-  if (text === null || text.includes('\u0000')) text = new TextDecoder('utf-16le').decode(bytes.subarray(0, bytes.length & ~1));
-  return text.replace(/\u0000+$/, '');
-}
-
-function attr(tag: string, name: string): string {
-  const m = new RegExp(`\\b${name}="([^"]*)"`).exec(tag);
-  return m ? m[1]!.replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&') : '';
+  const r = customPropertyReadings(bytes);
+  return r.utf16 ?? r.utf8 ?? new TextDecoder('utf-16le').decode(bytes.subarray(0, bytes.length & ~1)).replace(/\u0000+$/, '');
 }
 
 /**
@@ -44,22 +54,26 @@ export function scanSheetCustomProperties(pkg: OoxmlPackage, compiled: CompiledR
     const xml = pkg.text(sh.path) ?? '';
     const block = BLOCK_RE.exec(xml);
     if (!block) continue;
-    const items = Array.from(block[0].matchAll(ITEM_RE));
-    for (const m of items) {
-      const name = attr(m[0], 'name');
-      const rId = attr(m[0], 'r:id');
+    const blockStart = block.index;
+    const blockEnd = block.index + block[0].length;
+    // the small block is parsed on its own (worksheets are never parsed whole); removal edits the same fragment
+    const frag = pkg.fragment(sh.path, blockStart, blockEnd);
+    const items = Array.from(frag.el.children).filter((el) => el.localName === 'customPr');
+    for (const [i, item] of items.entries()) {
+      const name = item.getAttribute('name') ?? '';
+      const rId = item.getAttributeNS(R_NS, 'id') ?? '';
       const part = rId ? pkg.relTarget(sh.path, rId) : undefined;
       const bytes = part ? pkg.bytes(part) : undefined;
+      const readings = bytes ? customPropertyReadings(bytes) : {};
       const value = bytes ? decodeCustomProperty(bytes) : '';
       const label = CLASSIFICATION_NAME_RE.test(name);
-      const hits = findHits(`${name} ${value}`, compiled);
+      // both readings are searched: an ambiguous value is found whichever encoding its producer used
+      const hits = findHits([name, value, readings.utf16, readings.utf8].filter(Boolean).join(' '), compiled);
       if (!label && !hits.length) continue;
       const shown = value.length > 80 ? `${value.slice(0, 77)}…` : value;
-      const blockStart = block.index;
-      const blockEnd = block.index + block[0].length;
       out.push({
         finding: {
-          id: `${sh.path}#customPr:${name || m.index}`,
+          id: `${sh.path}#customPr:${name || i}`,
           kind: 'metadata',
           location: label ? 'label' : 'property',
           matchText: label ? `${name} = ${shown}` : hits[0]!.text,
@@ -73,11 +87,7 @@ export function scanSheetCustomProperties(pkg: OoxmlPackage, compiled: CompiledR
           note: '工作表層級的自訂屬性（Excel 介面看不到，以二進位資料存在檔案內），將連同資料一起刪除',
         },
         remove: () => {
-          // the small <customProperties> block is edited as its own fragment; every property shares it
-          const frag = pkg.fragment(sh.path, blockStart, blockEnd);
-          for (const el of Array.from(frag.el.children)) {
-            if (el.localName === 'customPr' && el.getAttributeNS(R_NS, 'id') === rId && el.getAttribute('name') === name) el.parentNode?.removeChild(el);
-          }
+          item.parentNode?.removeChild(item);
           if (frag.el.children.length === 0) frag.remove();
           else frag.touch();
           if (rId) pkg.removeRel(sh.path, rId);
