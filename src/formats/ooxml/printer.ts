@@ -4,7 +4,6 @@ import type { OoxmlPackage } from './package';
 
 const R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const PRINTER_REL = /\/printerSettings$/;
-const HUGE = /spreadsheetml\.(worksheet|chartsheet|dialogsheet)\+xml$/;
 
 /**
  * The printer a Windows DEVMODE (printerSettings*.bin) was made for: dmDeviceName, 32 UTF-16 characters at the
@@ -72,19 +71,25 @@ export function scanPrinterSettings(pkg: OoxmlPackage, compiled: CompiledRules):
   ];
 }
 
+/** Excel sheet parts are never parsed whole (they can be huge and are edited through fragments). */
+const SHEET_CT = /(spreadsheetml\.(worksheet|chartsheet|dialogsheet)|ms-excel\.(intl)?macrosheet)\+xml$/;
+const SHEET_PATH = /^xl\/(worksheets|chartsheets|dialogsheets|macrosheets)\//;
+
 /** Remove what points at relationship `id` in `source`: the r:id attribute, or a `printerSettings` element. */
 function unlink(pkg: OoxmlPackage, source: string, id: string): void {
   const ct = pkg.contentType(source) ?? '';
-  if (HUGE.test(ct)) {
-    // worksheets are never parsed whole: edit the one <pageSetup> element as a fragment
+  if (SHEET_CT.test(ct) || SHEET_PATH.test(source)) {
+    // edit each <pageSetup> as a fragment: the sheet's own, and those of its custom views, which come first
     const xml = pkg.text(source) ?? '';
-    const m = /<pageSetup\b[^>]*>/.exec(xml);
-    if (!m || !m[0].includes(`"${id}"`)) return;
-    const end = m[0].endsWith('/>') ? m.index + m[0].length : xml.indexOf('</pageSetup>', m.index) + '</pageSetup>'.length;
-    if (end < m.index) return;
-    const frag = pkg.fragment(source, m.index, end);
-    frag.el.removeAttributeNS(R_NS, 'id');
-    frag.touch();
+    for (const m of xml.matchAll(/<pageSetup\b[^>]*>/g)) {
+      const at = m.index ?? 0;
+      const end = m[0].endsWith('/>') ? at + m[0].length : xml.indexOf('</pageSetup>', at) + '</pageSetup>'.length;
+      if (end < at) continue;
+      const frag = pkg.fragment(source, at, end);
+      if (frag.el.getAttributeNS(R_NS, 'id') !== id) continue;
+      frag.el.removeAttributeNS(R_NS, 'id');
+      frag.touch();
+    }
     return;
   }
   const doc = pkg.xml(source);

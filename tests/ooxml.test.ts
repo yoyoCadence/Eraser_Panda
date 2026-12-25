@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { compileRules } from '../src/core/matcher';
-import { DEFAULT_RULES } from '../src/core/rules';
+import { DEFAULT_RULES, userRule } from '../src/core/rules';
 import { rawScan } from '../src/verify/raw';
 import type { FormatHandler, ScanContext } from '../src/core/types';
 import { docxHandler, pptxHandler, xlsxHandler } from '../src/formats/ooxml/handler';
@@ -603,6 +603,32 @@ describe('printer settings', () => {
     assertOpens(out, 'xlsx');
   });
 
+  it('removes the r:id from every pageSetup, custom views included', async () => {
+    const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    const p = parts(withPrinterSettings('\\\\FINSRV01\\HP-Finance-3F'));
+    // a custom view keeps its own page setup, with its own printer settings part, ahead of the sheet's
+    p['xl/printerSettings/printerSettings2.bin'] = devmode('\\\\FINSRV01\\HP-Finance-4F');
+    p['xl/worksheets/_rels/sheet1.xml.rels'] = strToU8(
+      strFromU8(p['xl/worksheets/_rels/sheet1.xml.rels']!).replace('</Relationships>', `<Relationship Type="${R}/printerSettings" Target="/xl/printerSettings/printerSettings2.bin" Id="rIdPs2"/></Relationships>`),
+    );
+    p['[Content_Types].xml'] = strToU8(
+      strFromU8(p['[Content_Types].xml']!).replace('</Types>', '<Override PartName="/xl/printerSettings/printerSettings2.bin" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.printerSettings"/></Types>'),
+    );
+    p['xl/worksheets/sheet1.xml'] = strToU8(
+      strFromU8(p['xl/worksheets/sheet1.xml']!).replace(
+        '</sheetData>',
+        `</sheetData><customSheetViews><customSheetView guid="{11111111-2222-3333-4444-555555555555}"><pageSetup xmlns:r="${R}" orientation="portrait" r:id='rIdPs2'/></customSheetView></customSheetViews>`,
+      ),
+    );
+    const { out } = await cleanAll(xlsxHandler, zipSync(p));
+    const q = parts(out);
+    expect(Object.keys(q).some((k) => /printerSettings/.test(k))).toBe(false);
+    const sheet = strFromU8(q['xl/worksheets/sheet1.xml']!);
+    expect(sheet).not.toMatch(/rIdPs/);
+    expect(sheet).toMatch(/<customSheetView\b[^>]*><pageSetup[^>]*orientation="portrait"/);
+    assertOpens(out, 'xlsx');
+  });
+
   it('a keyword in the printer name is a high-confidence finding and the raw check sees it', async () => {
     const compiled = compileRules(ctx.rules);
     const input = withPrinterSettings('Confidential-Print');
@@ -669,6 +695,22 @@ describe('xlsx sheet-level custom properties', () => {
     expect(decodeCustomProperty(new Uint8Array([0x43, 0, 0x32, 0]))).toBe('C2');
     expect(decodeCustomProperty(strToU8('機密'))).toBe('機密');
     expect(decodeCustomProperty(new Uint8Array([0x5f, 0x6a, 0xc6, 0x5b, 0, 0]))).toBe('機密');
+    // 中 in UTF-16LE is 2D 4E, which is also valid UTF-8 ("-N"): Excel's UTF-16 wins
+    expect(decodeCustomProperty(new Uint8Array([0x2d, 0x4e]))).toBe('中');
+  });
+
+  it('reads single-quoted attributes and finds a keyword in either reading of the value', async () => {
+    const input = withSheetCustomProperties([['Level', '中']]);
+    const p = parts(input);
+    p['xl/worksheets/sheet1.xml'] = strToU8(strFromU8(p['xl/worksheets/sheet1.xml']!).replace('<customPr name="Level" r:id="rIdCp1"/>', "<customPr name='Level' r:id='rIdCp1'></customPr>"));
+    const doc = zipSync(p);
+    const c = { ...ctx, rules: [...ctx.rules, userRule('中')] };
+    const f = (await xlsxHandler.scan(doc, c)).findings.find((x) => x.id.includes('#customPr:'))!;
+    expect(f.matchText).toBe('中');
+    const out = await xlsxHandler.apply(doc, c, new Set([f.id]));
+    const q = parts(out);
+    expect(strFromU8(q['xl/worksheets/sheet1.xml']!)).not.toMatch(/customPr/);
+    expect(q['xl/customProperty1.bin']).toBeUndefined();
   });
 });
 
